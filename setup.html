@@ -686,4 +686,67 @@ function draftKey(b){ return LS_DRAFT + ':' + b; }
 function saveDraft(){
   if (!state.branch) return;
   try {
-    localStorage.setItem(draftKey
+    localStorage.setItem(draftKey(state.branch), JSON.stringify({
+      branch: state.branch, picked: state.picked, data: state.data, ts: Date.now()
+    }));
+  } catch (e) {}
+}
+function readDraft(b){
+  try { return JSON.parse(localStorage.getItem(draftKey(b)) || 'null'); } catch (e) { return null; }
+}
+
+function boot(){
+  fillBranches();
+  renderSecGrid();
+  updateBar();
+
+  if (!apiReady()) {
+    msg('warn', 'يجب إدخال رابط النشر في أعلى الكود (المتغير API_URL) في الصفحتين.');
+  }
+
+  $('#branch').addEventListener('change', function(){
+    const b = this.value;
+    if (state.branch && state.picked.length) saveDraft();
+    state.branch = b;
+    clearMsg();
+    updateBar();
+    if (!b) { state.existing = null; clearForm(); $('#existingInfo').textContent = ''; return; }
+    loadBranchConfig(b).then(function(){
+      const d = readDraft(b);
+      if (d && d.picked && d.picked.length) {
+        msg('warn', 'توجد مسودة غير محفوظة لهذا الفرع. ' +
+          '<button id="restoreDraft" style="margin-top:6px;border:none;background:var(--warn);color:#fff;border-radius:8px;padding:6px 10px;font-weight:700">استرجاع المسودة</button> ' +
+          '<button id="dropDraft" style="margin-top:6px;border:1px solid var(--warn);background:transparent;color:var(--warn);border-radius:8px;padding:6px 10px;font-weight:700">تجاهل</button>');
+        $('#restoreDraft').onclick = function(){
+          state.picked = d.picked;
+          state.data = d.data || {};
+          renderSecGrid(); renderBlocks(); updateBar(); clearMsg();
+        };
+        $('#dropDraft').onclick = function(){ localStorage.removeItem(draftKey(b)); clearMsg(); };
+      }
+    });
+  });
+
+  $('#secGrid').addEventListener('click', onGridClick);
+  $('#blocks').addEventListener('click', onBlockClick);
+  $('#blocks').addEventListener('change', onBlockChange);
+  $('#blocks').addEventListener('input', onBlockInput);
+  $('#blocks').addEventListener('keydown', onBlockKey);
+
+  $('#clearBtn').addEventListener('click', function(){
+    if (!state.picked.length) return;
+    openModal('تفريغ النموذج',
+      'سيتم مسح جميع الأقسام والثلاجات المدخلة هنا (لن يُحذف شيء من الشيت).',
+      'مسح', function(){ clearForm(); updateBar(); });
+  });
+
+  $('#submitBtn').addEventListener('click', askAndSubmit);
+  $('#mCancel').addEventListener('click', closeModal);
+  $('#mOk').addEventListener('click', function(){ const a = modalAction; closeModal(); if (a) a(); });
+  $('#modal').addEventListener('click', function(e){ if (e.target === this) closeModal(); });
+}
+
+document.addEventListener('DOMContentLoaded', boot);
+</script>
+</body>
+</html>
