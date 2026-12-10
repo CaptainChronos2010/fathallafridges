@@ -227,7 +227,7 @@ const BRANCHES = [
   'سيدي جابر ميني','طوسون','فلمنج','ملك حفني','ابو يوسف','الهانوفيل','اكتوبر',
   'الدخيلة 1 ميني','الدخيلة 2 ميني','عجمى ستار','مطروح','الرحاب',
   'مصنع المخبوزات المركزي',
-  ,'الشيخ زايد',
+  'الشيخ زايد'
 ];
 
 const SECTIONS = [
@@ -235,6 +235,8 @@ const SECTIONS = [
   'الاسماك الفريش','الوجبات الجاهزة','الخضار و الفاكهة','العطارة','المجمدات',
   'الحلويات','الحلواني و الخباز'
 ];
+
+const COOLING_TYPES = ['تبريد', 'تجميد', 'حفظ ساخن'];
 
 const FRIDGE_SUBTYPES = [
   'مالتي ديك',
@@ -248,6 +250,8 @@ const FRIDGE_SUBTYPES = [
   'فريزر افقي',
   'كومبي'
 ];
+
+const HOT_SUBTYPES = ['بان ماري'];
 
 const CODE_PLACEHOLDER = 'رمز الثلاجة مثال : A';
 
@@ -276,6 +280,15 @@ function arNum(n){
 }
 function cleanCode(s){ return String(s || '').replace(/\s+/g, ' ').trim(); }
 function apiReady(){ return API_URL && API_URL.indexOf('http') === 0; }
+
+function normalizeRowType(cooling, subtype){
+  const c = COOLING_TYPES.indexOf(cooling) > -1 ? cooling : 'تبريد';
+  if (c === 'حفظ ساخن') {
+    return { cooling: 'حفظ ساخن', subtype: 'بان ماري' };
+  }
+  const s = (subtype === 'بان ماري') ? '' : (subtype || '');
+  return { cooling: c, subtype: s };
+}
 
 function fetchJSON(url, opts, timeoutMs){
   const ctrl = new AbortController();
@@ -316,17 +329,23 @@ function msg(kind, html){
 function clearMsg(){ $('#topMsg').className = 'msg'; $('#topMsg').innerHTML = ''; }
 
 function buildRowHTML(r, i){
-  const cooling = r.cooling || 'تبريد';
-  const subtype = r.subtype || '';
+  const norm = normalizeRowType(r.cooling, r.subtype);
+  const cooling = norm.cooling;
+  const subtype = norm.subtype;
+  const isHot = cooling === 'حفظ ساخن';
 
-  const coolingOpts = ['تبريد', 'تجميد'].map(function(v){
+  const coolingOpts = COOLING_TYPES.map(function(v){
     return '<option value="' + esc(v) + '"' + (cooling === v ? ' selected' : '') + '>' + esc(v) + '</option>';
   }).join('');
 
-  const subtypeOpts = '<option value="">-- نوع الثلاجة --</option>' +
-    FRIDGE_SUBTYPES.map(function(v){
-      return '<option value="' + esc(v) + '"' + (subtype === v ? ' selected' : '') + '>' + esc(v) + '</option>';
-    }).join('');
+  const subtypeOpts = isHot
+    ? HOT_SUBTYPES.map(function(v){
+        return '<option value="' + esc(v) + '" selected>' + esc(v) + '</option>';
+      }).join('')
+    : '<option value="">-- نوع الثلاجة --</option>' +
+      FRIDGE_SUBTYPES.map(function(v){
+        return '<option value="' + esc(v) + '"' + (subtype === v ? ' selected' : '') + '>' + esc(v) + '</option>';
+      }).join('');
 
   return '<div class="row" data-i="' + i + '">' +
     '<div class="row-top">' +
@@ -335,7 +354,7 @@ function buildRowHTML(r, i){
     '</div>' +
     '<div class="row-selects">' +
       '<select class="cooling-select">' + coolingOpts + '</select>' +
-      '<select class="subtype-select">' + subtypeOpts + '</select>' +
+      '<select class="subtype-select"' + (isHot ? ' disabled' : '') + '>' + subtypeOpts + '</select>' +
     '</div>' +
   '</div>';
 }
@@ -450,7 +469,17 @@ function onBlockChange(e){
   if (!state.data[sec] || !state.data[sec][i]) return;
 
   if (e.target.classList.contains('cooling-select')) {
-    state.data[sec][i].cooling = e.target.value;
+    const nextCooling = e.target.value;
+    if (nextCooling === 'حفظ ساخن') {
+      state.data[sec][i].cooling = 'حفظ ساخن';
+      state.data[sec][i].subtype = 'بان ماري';
+    } else {
+      state.data[sec][i].cooling = nextCooling;
+      if (state.data[sec][i].subtype === 'بان ماري') {
+        state.data[sec][i].subtype = '';
+      }
+    }
+    renderBlocks();
     saveDraft();
   } else if (e.target.classList.contains('subtype-select')) {
     state.data[sec][i].subtype = e.target.value;
@@ -503,9 +532,10 @@ function applyExisting(){
   ex.sections.forEach(function(s){
     state.data[s.name] = s.fridges.map(function(f){
       const parts = String(f.type || '').split(/[|·]/);
-      const cooling = f.cooling || ((parts[0] && parts[0].trim() === 'تجميد') ? 'تجميد' : 'تبريد');
-      const subtype = f.subtype || (parts[1] ? parts[1].trim() : '');
-      return { code: f.code, cooling: cooling, subtype: subtype };
+      const rawCooling = f.cooling || (parts[0] ? parts[0].trim() : 'تبريد');
+      const rawSubtype = f.subtype || (parts[1] ? parts[1].trim() : '');
+      const norm = normalizeRowType(rawCooling, rawSubtype);
+      return { code: f.code, cooling: norm.cooling, subtype: norm.subtype };
     });
     if (!state.data[s.name].length) state.data[s.name] = [{ code:'', cooling:'تبريد', subtype:'' }];
   });
@@ -535,8 +565,9 @@ function validate(){
     if (!rows.length) { problems.push('القسم «' + sec + '» بدون ثلاجات'); return; }
     rows.forEach(function(r){
       const c = cleanCode(r.code);
-      const cooling = r.cooling || 'تبريد';
-      const subtype = r.subtype || '';
+      const norm = normalizeRowType(r.cooling, r.subtype);
+      const cooling = norm.cooling;
+      const subtype = norm.subtype;
       const k = [sec, c.toLowerCase(), cooling, subtype].join('|||');
       if (seen[k]) {
         problems.push('ثلاجة مكررة بالكامل في «' + sec + '»: ' + c + ' (' + cooling + (subtype ? ' · ' + subtype : '') + ')');
@@ -555,8 +586,9 @@ function payload(){
       fridges: (state.data[sec] || [])
         .map(function(r){
           const code = cleanCode(r.code);
-          const cooling = r.cooling || 'تبريد';
-          const subtype = r.subtype || '';
+          const norm = normalizeRowType(r.cooling, r.subtype);
+          const cooling = norm.cooling;
+          const subtype = norm.subtype;
           const typeStr = subtype ? (cooling + '|' + subtype) : cooling;
           return { code: code, cooling: cooling, subtype: subtype, type: typeStr };
         })
@@ -654,67 +686,4 @@ function draftKey(b){ return LS_DRAFT + ':' + b; }
 function saveDraft(){
   if (!state.branch) return;
   try {
-    localStorage.setItem(draftKey(state.branch), JSON.stringify({
-      branch: state.branch, picked: state.picked, data: state.data, ts: Date.now()
-    }));
-  } catch (e) {}
-}
-function readDraft(b){
-  try { return JSON.parse(localStorage.getItem(draftKey(b)) || 'null'); } catch (e) { return null; }
-}
-
-function boot(){
-  fillBranches();
-  renderSecGrid();
-  updateBar();
-
-  if (!apiReady()) {
-    msg('warn', 'يجب إدخال رابط النشر في أعلى الكود (المتغير API_URL) في الصفحتين.');
-  }
-
-  $('#branch').addEventListener('change', function(){
-    const b = this.value;
-    if (state.branch && state.picked.length) saveDraft();
-    state.branch = b;
-    clearMsg();
-    updateBar();
-    if (!b) { state.existing = null; clearForm(); $('#existingInfo').textContent = ''; return; }
-    loadBranchConfig(b).then(function(){
-      const d = readDraft(b);
-      if (d && d.picked && d.picked.length) {
-        msg('warn', 'توجد مسودة غير محفوظة لهذا الفرع. ' +
-          '<button id="restoreDraft" style="margin-top:6px;border:none;background:var(--warn);color:#fff;border-radius:8px;padding:6px 10px;font-weight:700">استرجاع المسودة</button> ' +
-          '<button id="dropDraft" style="margin-top:6px;border:1px solid var(--warn);background:transparent;color:var(--warn);border-radius:8px;padding:6px 10px;font-weight:700">تجاهل</button>');
-        $('#restoreDraft').onclick = function(){
-          state.picked = d.picked;
-          state.data = d.data || {};
-          renderSecGrid(); renderBlocks(); updateBar(); clearMsg();
-        };
-        $('#dropDraft').onclick = function(){ localStorage.removeItem(draftKey(b)); clearMsg(); };
-      }
-    });
-  });
-
-  $('#secGrid').addEventListener('click', onGridClick);
-  $('#blocks').addEventListener('click', onBlockClick);
-  $('#blocks').addEventListener('change', onBlockChange);
-  $('#blocks').addEventListener('input', onBlockInput);
-  $('#blocks').addEventListener('keydown', onBlockKey);
-
-  $('#clearBtn').addEventListener('click', function(){
-    if (!state.picked.length) return;
-    openModal('تفريغ النموذج',
-      'سيتم مسح جميع الأقسام والثلاجات المدخلة هنا (لن يُحذف شيء من الشيت).',
-      'مسح', function(){ clearForm(); updateBar(); });
-  });
-
-  $('#submitBtn').addEventListener('click', askAndSubmit);
-  $('#mCancel').addEventListener('click', closeModal);
-  $('#mOk').addEventListener('click', function(){ const a = modalAction; closeModal(); if (a) a(); });
-  $('#modal').addEventListener('click', function(e){ if (e.target === this) closeModal(); });
-}
-
-document.addEventListener('DOMContentLoaded', boot);
-</script>
-</body>
-</html>
+    localStorage.setItem(draftKey
