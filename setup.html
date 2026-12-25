@@ -141,7 +141,7 @@
   .spin{ width:18px; height:18px; border:2.5px solid #ffffff55; border-top-color:#fff; border-radius:50%; animation:sp .8s linear infinite; display:inline-block; vertical-align:-3px; }
   @keyframes sp{ to{ transform:rotate(360deg); } }
 </style>
-</head>
+<script src="/_aistudio-iframe.js?v=b4dec409"></script></head>
 <body>
 
 <div class="hero">
@@ -185,10 +185,10 @@
   <div class="card" id="resultCard" style="display:none">
     <div class="result">
       <div class="tick">✓</div>
-      <h2>تم حفظ الإعداد</h2>
+      <h2>تم الحفظ والتأكيد من السيرفر</h2>
       <p id="resultText"></p>
       <div style="display:flex;gap:8px;margin-top:16px">
-        <a class="btn primary" href="index.html" style="display:flex;align-items:center;justify-content:center;text-decoration:none">فتح صفحة التسجيل</a>
+        <a class="btn primary" href="index.html" style="display:flex;align-items:center;justify-content:center;text-decoration:none">فتح صفحة المتابعة اليومية</a>
         <button class="btn ghost" onclick="location.reload()">فرع آخر</button>
       </div>
     </div>
@@ -199,7 +199,7 @@
   <div class="info" id="barInfo">اختر الفرع أولًا</div>
   <div class="btns">
     <button class="btn ghost" id="clearBtn">تفريغ</button>
-    <button class="btn primary" id="submitBtn" disabled>حفظ الإعداد</button>
+    <button class="btn primary" id="submitBtn" disabled>حفظ الإعداد على السيرفر</button>
   </div>
 </div>
 
@@ -216,7 +216,7 @@
 
 <script>
 /* ============================================================
-   ⚙️  الإعدادات
+   الإعدادات
    ============================================================ */
 const API_URL = "https://script.google.com/macros/s/AKfycbycG7Fld1-DO3kCcW-GotiiSPkzHpAwNL0lpmdfLpE8_bB_nh-mp8egD0cYcjPIIICI_A/exec";
 
@@ -299,25 +299,25 @@ function fetchJSON(url, opts, timeoutMs){
     clearTimeout(timer);
     return res.text().then(function(txt){
       let data;
-      try { data = JSON.parse(txt); } catch (e) { throw new Error('استجابة غير متوقعة من الخادم'); }
+      try { data = JSON.parse(txt); } catch (e) { throw new Error('استجابة غير متوقعة من السيرفر'); }
       if (!data || data.status !== 'success') throw new Error((data && data.message) || 'فشل الطلب');
       return data;
     });
   }, function(err){
     clearTimeout(timer);
     if (err && err.name === 'AbortError') throw new Error('الاتصال بطيء — أعد المحاولة');
-    throw new Error('تعذّر الاتصال بالخادم');
+    throw new Error('تعذّر الاتصال بالسيرفر');
   });
 }
 function apiGet(params){
-  if (!apiReady()) return Promise.reject(new Error('رابط الخادم غير مُعدّ'));
+  if (!apiReady()) return Promise.reject(new Error('رابط السيرفر غير مُعدّ'));
   const qs = Object.keys(params).map(function(k){
     return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
   }).join('&');
   return fetchJSON(API_URL + '?t=' + Date.now() + '&' + qs, { method:'GET' });
 }
 function apiPost(payload){
-  if (!apiReady()) return Promise.reject(new Error('رابط الخادم غير مُعدّ'));
+  if (!apiReady()) return Promise.reject(new Error('رابط السيرفر غير مُعدّ'));
   return fetchJSON(API_URL, { method:'POST', body: JSON.stringify(payload), redirect:'follow' });
 }
 
@@ -413,9 +413,9 @@ function updateBar(){
   const info = $('#barInfo');
   if (!state.branch) { info.textContent = 'اختر الفرع أولًا'; }
   else if (!secs) { info.textContent = 'اختر قسمًا واحدًا على الأقل'; }
-  else { info.textContent = arNum(secs) + ' أقسام · ' + arNum(total) + ' ثلاجة'; }
+  else { info.textContent = arNum(secs) + ' أقسام · ' + arNum(total) + ' ثلاجة (غير محفوظة على السيرفر بعد)'; }
   $('#submitBtn').disabled = state.busy || !state.branch || !secs || total === 0;
-  $('#submitBtn').textContent = state.busy ? 'جارٍ الحفظ…' : 'حفظ الإعداد';
+  $('#submitBtn').textContent = state.busy ? 'جارٍ الحفظ والتحقق…' : 'حفظ الإعداد على السيرفر';
 }
 
 function countAll(){
@@ -507,21 +507,21 @@ function onBlockKey(e){
 
 function loadBranchConfig(branch){
   if (!branch) { state.existing = null; $('#existingInfo').textContent = ''; return Promise.resolve(); }
-  $('#existingInfo').innerHTML = '<span style="opacity:.7">جارٍ تحميل الإعداد الحالي…</span>';
+  $('#existingInfo').innerHTML = '<span style="opacity:.7">جارٍ تحميل الإعداد المحفوظ على السيرفر…</span>';
   return apiGet({ action:'getSetup', branch:branch })
     .then(function(d){
       state.existing = { count: d.count || 0, sections: d.sections || [] };
       if (d.exists) {
-        $('#existingInfo').innerHTML = 'الإعداد الحالي: <b>' + arNum(d.count) + '</b> ثلاجة في ' +
+        $('#existingInfo').innerHTML = 'المحفوظ حالياً على السيرفر: <b>' + arNum(d.count) + '</b> ثلاجة في ' +
           arNum(d.sections.length) + ' أقسام — أي حفظ جديد سيستبدله.';
         applyExisting();
       } else {
-        $('#existingInfo').textContent = 'لا يوجد إعداد لهذا الفرع — سيتم البدء من جديد.';
+        $('#existingInfo').textContent = 'لا يوجد إعداد محفوظ لهذا الفرع — سيتم البدء من جديد.';
         clearForm();
       }
     })
     .catch(function(e){
-      $('#existingInfo').innerHTML = '<span style="color:var(--bad)">تعذر تحميل الإعداد: ' + esc(e.message) + '</span>';
+      $('#existingInfo').innerHTML = '<span style="color:var(--bad);font-weight:700">تعذر تحميل الإعداد من السيرفر: ' + esc(e.message) + '</span>';
     });
 }
 
@@ -554,7 +554,6 @@ function clearForm(){
   saveDraft();
 }
 
-/* التحقق: يُمنع التكرار فقط لو نفس القسم + الكود + النوع + نوع الثلاجة متطابقين */
 function validate(){
   const problems = [];
   if (!state.branch) problems.push('اختر الفرع');
@@ -562,8 +561,13 @@ function validate(){
 
   const seen = {};
   state.picked.forEach(function(sec){
-    const rows = (state.data[sec] || []).filter(function(r){ return cleanCode(r.code); });
+    const allRows = state.data[sec] || [];
+    const emptyRows = allRows.filter(function(r){ return !cleanCode(r.code); });
+    const rows = allRows.filter(function(r){ return cleanCode(r.code); });
     if (!rows.length) { problems.push('القسم «' + sec + '» بدون ثلاجات'); return; }
+    if (emptyRows.length > 0 && allRows.length > rows.length) {
+      problems.push('القسم «' + sec + '» يحتوي على ' + arNum(emptyRows.length) + ' صف بدون رمز ثلاجة — امسحه أو اكتب الرمز حتى لا يضيع');
+    }
     rows.forEach(function(r){
       const c = cleanCode(r.code);
       const norm = normalizeRowType(r.cooling, r.subtype);
@@ -639,7 +643,7 @@ function askAndSubmit(){
   }
 
   state.pending = p;
-  openModal('تأكيد حفظ الإعداد', text, 'حفظ ' + arNum(now) + ' ثلاجة', doSubmit);
+  openModal('تأكيد الحفظ على السيرفر', text, 'حفظ وتأكيد ' + arNum(now) + ' ثلاجة', doSubmit);
 }
 
 function doSubmit(){
@@ -649,14 +653,14 @@ function doSubmit(){
   closeModal();
   state.busy = true;
   updateBar();
-  $('#submitBtn').innerHTML = '<span class="spin"></span> جارٍ الحفظ…';
+  $('#submitBtn').innerHTML = '<span class="spin"></span> جارٍ الحفظ والتحقق…';
 
   apiPost(p)
     .then(function(){
       return apiGet({ action:'getSetup', branch:p.branch }).then(function(d){
         const got = d.count || 0;
         if (!d.exists || got !== p.expected) {
-          throw new Error('الحفظ غير مكتمل — عدد المحفوظ في الخادم: ' + arNum(got) + ' من ' + arNum(p.expected) + ' ثلاجة');
+          throw new Error('الحفظ غير مكتمل على السيرفر — عدد المحفوظ فعلياً: ' + arNum(got) + ' من ' + arNum(p.expected) + ' ثلاجة');
         }
         return { got:got, sections:(d.sections || []).length };
       });
@@ -668,18 +672,18 @@ function doSubmit(){
       $('#sectionsCard').style.display = 'none';
       $('#blocks').style.display = 'none';
       $('#resultCard').style.display = 'block';
-      $('#resultText').innerHTML = 'فرع <b>' + esc(p.branch) + '</b> — ' +
+      $('#resultText').innerHTML = 'فرع <b>' + esc(p.branch) + '</b> — تم التأكيد من السيرفر بوجود ' +
         arNum(r.got) + ' ثلاجة في ' + arNum(r.sections) + ' أقسام.<br>' +
-        'يمكنك الآن تسجيل درجات الحرارة من صفحة التسجيل.';
+        'يمكنك الآن متابعة وحفظ درجات الحرارة اليومية.';
       $('.bar').style.display = 'none';
       window.scrollTo(0, 0);
     })
     .catch(function(err){
       state.busy = false;
       updateBar();
-      $('#submitBtn').textContent = 'حفظ الإعداد';
-      msg('err', '<b>لم يتم الحفظ:</b> ' + esc(err.message) +
-        '<br><small>البيانات المدخلة محفوظة — عدّلها ثم أعد المحاولة.</small>');
+      $('#submitBtn').textContent = 'حفظ الإعداد على السيرفر';
+      msg('err', '<b>خطأ — لم يصل الإعداد بالكامل للسيرفر:</b> ' + esc(err.message) +
+        '<br><small>بياناتك لا تزال على جهازك — أعد المحاولة.</small>');
     });
 }
 
@@ -715,8 +719,8 @@ function boot(){
     loadBranchConfig(b).then(function(){
       const d = readDraft(b);
       if (d && d.picked && d.picked.length) {
-        msg('warn', 'توجد مسودة غير محفوظة لهذا الفرع. ' +
-          '<button id="restoreDraft" style="margin-top:6px;border:none;background:var(--warn);color:#fff;border-radius:8px;padding:6px 10px;font-weight:700">استرجاع المسودة</button> ' +
+        msg('warn', 'توجد تعديلات غير محفوظة على السيرفر لهذا الفرع. ' +
+          '<button id="restoreDraft" style="margin-top:6px;border:none;background:var(--warn);color:#fff;border-radius:8px;padding:6px 10px;font-weight:700">استرجاعها</button> ' +
           '<button id="dropDraft" style="margin-top:6px;border:1px solid var(--warn);background:transparent;color:var(--warn);border-radius:8px;padding:6px 10px;font-weight:700">تجاهل</button>');
         $('#restoreDraft').onclick = function(){
           state.picked = d.picked;
