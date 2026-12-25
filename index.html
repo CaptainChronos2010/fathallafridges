@@ -237,7 +237,7 @@
   .seg-btn.warn.on{ background:var(--warn); border-color:var(--warn); color:#fff; }
   .seg-btn.info.on{ background:var(--brand); border-color:var(--brand); color:#fff; }
 
-  .temp-col{ flex:0 0 auto; display:flex; flex-direction:column; }
+  .temp-col{ flex:0 0 125px; width:125px; display:flex; flex-direction:column; }
   .temp-row{ display:flex; direction:ltr; align-items:stretch; gap:5px; }
   .sign{
     width:42px; height:48px; flex:0 0 42px; border:1.5px solid var(--line); background:var(--bg);
@@ -251,9 +251,11 @@
     direction:ltr; unicode-bidi:isolate; font-variant-numeric:tabular-nums;
   }
   .temp:focus{ border-color:var(--brand); box-shadow:0 0 0 3px var(--brand-soft); }
+  .temp.is-invalid{ border-color:var(--bad); background:var(--bad-soft); color:var(--bad); }
+  .temp.is-invalid:focus{ border-color:var(--bad); box-shadow:0 0 0 3px var(--bad-soft); }
   .temp::placeholder{ font-size:13px; font-weight:600; color:var(--muted); }
 
-  .hint{ font-size:11px; margin-top:5px; color:var(--muted); min-height:15px; text-align:center; }
+  .hint{ font-size:11px; margin-top:5px; color:var(--muted); min-height:15px; text-align:center; overflow-wrap:break-word; }
   .hint.over{ color:var(--bad); font-weight:700; }
 
   details.note{ margin-top:6px; }
@@ -1367,6 +1369,8 @@ function updateHint(card){
 
   const badge = card.querySelector('.alarm-badge');
   if (badge) badge.hidden = !over;
+  const tempInput = card.querySelector('.temp');
+  if (tempInput) tempInput.classList.toggle('is-invalid', !!rangeErr);
 
   hint.classList.remove('over');
   if (!String(r.temp).trim()) {
@@ -1388,8 +1392,7 @@ function updateHint(card){
     hint.textContent = 'رقم غير صحيح';
     hint.classList.add('over');
   } else if (rangeErr) {
-    hint.textContent = '⚠ ' + rangeErr;
-    hint.classList.add('over');
+    hint.textContent = '';
   } else if (over) {
     hint.innerHTML = '⚠ الحد ' + num(limit) + '°';
     hint.classList.add('over');
