@@ -375,7 +375,7 @@
       </div>
       <div>
         <h1>أسواق فتح الله للجملة</h1>
-        <p>متابعة وحفظ درجات حرارة الثلاجات على السيرفر</p>
+        <p>متابعة وإرسال درجات حرارة الثلاجات</p>
       </div>
     </div>
     <div class="datebar">
@@ -425,7 +425,7 @@
   <div style="padding:0 12px;">
     <div id="syncErrorBanner" class="sync-error">
       <div class="se-head">
-        <b id="syncErrorTitle">خطأ: توجد بيانات غير محفوظة على السيرفر!</b>
+        <b id="syncErrorTitle">خطأ: توجد بيانات لم تُرسل!</b>
         <button type="button" class="retry-btn" id="retrySyncBtn">إعادة الإرسال الآن</button>
       </div>
       <div class="se-detail" id="syncErrorDetail"></div>
@@ -433,7 +433,7 @@
 
     <div id="syncWarnBanner" class="sync-warn">
       <span id="syncWarnText"></span>
-      <button type="button" class="retry-btn" id="sendPendingBtn">إرسال للسيرفر الآن</button>
+      <button type="button" class="retry-btn" id="sendPendingBtn">إرسال الآن</button>
     </div>
   </div>
 
@@ -444,7 +444,7 @@
     <div class="ab-info" id="abInfo"></div>
     <div class="ab-btns">
       <button class="btn ghost" id="prevBtn">السابق</button>
-      <button class="btn primary" id="saveBtn">حفظ القسم على السيرفر</button>
+      <button class="btn primary" id="saveBtn">إرسال القسم</button>
       <button class="btn ghost" id="nextBtn">التالي</button>
     </div>
   </div>
@@ -459,7 +459,7 @@
     <div class="sheet-body" id="confirmText"></div>
     <div class="btns">
       <button class="btn ghost" id="confirmCancel">رجوع</button>
-      <button class="btn primary" id="confirmOk">تأكيد الحفظ على السيرفر</button>
+      <button class="btn primary" id="confirmOk">تأكيد الإرسال</button>
     </div>
   </div>
 </div>
@@ -481,7 +481,7 @@ const API_URL = "https://script.google.com/macros/s/AKfycbycG7Fld1-DO3kCcW-Gotii
 
 const STATUSES = [
   { key: 'ok',    label: 'سليم',   tone: 'ok',  needsTemp: true },
-  { key: 'fault', label: 'عطلان',  tone: 'bad', needsTemp: true }
+  { key: 'fault', label: 'عطلان',  tone: 'bad', needsTemp: false }
 ];
 
 const ALARM_ABOVE = {
@@ -505,11 +505,11 @@ const state = {
   date: '',
   sections: [],
   readings: {},          // القيم الموجودة على جهاز المراقب (محلية + محمّلة)
-  serverSaved: {},       // خريطة المفاتيح المؤكدة فعلياً من السيرفر فقط: { [rkey]: { status, temp, note, time } }
-  dirty: new Set(),      // مفاتيح عُدّلت محلياً ولم تتأكد بعد من السيرفر
-  failed: {},            // { [rkey]: errorMessage } — مفاتيح فشل وصولها للسيرفر
+  serverSaved: {},       // خريطة المفاتيح المؤكدة والمُرسَلة فعلياً فقط: { [rkey]: { status, temp, note, time } }
+  dirty: new Set(),      // مفاتيح عُدّلت محلياً ولم تُرسل بعد
+  failed: {},            // { [rkey]: errorMessage } — مفاتيح لم تُرسل
   sendingKeys: new Set(),// مفاتيح يتم إرسالها حالياً
-  lastError: '',         // آخر رسالة خطأ من السيرفر
+  lastError: '',         // آخر رسالة خطأ في الإرسال
   active: 0,
   savingPromise: null,   // لضمان عدم تجاهل أي طلب حفظ أثناء الإرسال
   timer: null,
@@ -571,6 +571,17 @@ function parseTemp(v){
     .replace(/[٫,]/g, '.')
     .replace(/[−–—]/g, '-'));
   return isFinite(n) ? n : null;
+}
+function validateTempRange(cooling, temp){
+  if (temp === null || temp === undefined || !isFinite(temp)) return null;
+  const c = normPart(cooling);
+  if (c === 'تبريد' && temp > 28) {
+    return 'خطأ في الدرجة (تبريد): لا يمكن أن تزيد عن 28°';
+  }
+  if (c === 'تجميد' && temp < -30) {
+    return 'خطأ في الدرجة (تجميد): لا يمكن أن تقل عن -30°';
+  }
+  return null;
 }
 function toast(msg, kind){
   const t = $('#toast');
@@ -665,27 +676,27 @@ function fetchJSON(url, opts, timeoutMs){
     return res.text().then(function(txt){
       let data;
       try { data = JSON.parse(txt); }
-      catch (e) { throw new Error('استجابة غير متوقعة من السيرفر'); }
+      catch (e) { throw new Error('استجابة غير متوقعة أثناء الاتصال'); }
       if (!data || data.status !== 'success') {
-        throw new Error((data && data.message) ? data.message : 'فشل الطلب على السيرفر');
+        throw new Error((data && data.message) ? data.message : 'فشل الطلب');
       }
       return data;
     });
   }, function(err){
     clearTimeout(timer);
-    if (err && err.name === 'AbortError') throw new Error('الاتصال بطيء — لم يصل التأكيد من السيرفر');
-    throw new Error('انقطع الاتصال أو تعذّر الوصول للسيرفر');
+    if (err && err.name === 'AbortError') throw new Error('الاتصال بطيء — لم يصل التأكيد');
+    throw new Error('انقطع الاتصال أو تعذّر الإرسال');
   });
 }
 function apiGet(params){
-  if (!apiReady()) return Promise.reject(new Error('رابط السيرفر غير مُعدّ'));
+  if (!apiReady()) return Promise.reject(new Error('رابط الإرسال غير مُعدّ'));
   const qs = Object.keys(params).map(function(k){
     return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]);
   }).join('&');
   return fetchJSON(API_URL + '?t=' + Date.now() + '&' + qs, { method:'GET' });
 }
 function apiPost(payload){
-  if (!apiReady()) return Promise.reject(new Error('رابط السيرفر غير مُعدّ'));
+  if (!apiReady()) return Promise.reject(new Error('رابط الإرسال غير مُعدّ'));
   return fetchJSON(API_URL, { method:'POST', body: JSON.stringify(payload), redirect:'follow' });
 }
 
@@ -776,7 +787,7 @@ function updateBranchInfo(){
   const info = $('#branchInfo');
   if (!b) { info.textContent = ''; return; }
   info.innerHTML = arNum(b.fridges) + ' ثلاجة في ' + arNum(b.sections) + ' أقسام · ' +
-    '<b>' + arNum(b.saved) + '</b> محفوظة على السيرفر اليوم';
+    '<b>' + arNum(b.saved) + '</b> مُرسَلة اليوم';
 }
 
 function updateStartState(){
@@ -801,7 +812,7 @@ function startRecording(){
     const info = document.createElement('div');
     info.className = 'banner';
     info.style.marginTop = '10px';
-    info.innerHTML = 'يوجد بالفعل <b>' + arNum(b.saved) + '</b> من <b>' + arNum(b.fridges) + '</b> ثلاجة محفوظة على السيرفر اليوم (' +
+    info.innerHTML = 'يوجد بالفعل <b>' + arNum(b.saved) + '</b> من <b>' + arNum(b.fridges) + '</b> ثلاجة مُرسَلة اليوم (' +
       arNum(pct) + '%). ' +
       '<button id="continueAnyway" style="margin-top:6px;border:none;background:var(--brand);color:#fff;border-radius:8px;padding:6px 12px;font-size:12.5px;font-weight:700;cursor:pointer">متابعة واستكمال</button>';
     const existing = document.querySelector('.pick .banner');
@@ -833,7 +844,7 @@ function loadBranches(){
     .catch(function(e){
       sel.innerHTML = '<option value="">تعذّر التحميل</option>';
       $('#branchInfo').innerHTML =
-        '<span style="color:var(--bad);font-weight:700">خطأ في الاتصال بالسيرفر: ' + esc(e.message) + '</span><br>' +
+        '<span style="color:var(--bad);font-weight:700">خطأ في الاتصال: ' + esc(e.message) + '</span><br>' +
         '<div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap">' +
           '<button class="btn primary" style="min-height:40px;flex:1" onclick="loadBranches()">إعادة المحاولة</button>' +
           '<button class="btn ghost" style="min-height:40px;flex:1" onclick="clearCacheAndReload()">مسح الكاش</button>' +
@@ -897,7 +908,7 @@ function openDay(branch, date){
 
   showScreen('work');
   $('#wbBranch').textContent = branch;
-  $('#wbSub').textContent = (state.user ? state.user + ' · ' : '') + fmtDate(date) + ' · جارٍ التحميل من السيرفر…';
+  $('#wbSub').textContent = (state.user ? state.user + ' · ' : '') + fmtDate(date) + ' · جارٍ التحميل…';
   $('#sectionChips').innerHTML = '';
   $('#sectionBody').innerHTML = '<div class="skel"></div><div class="skel"></div>';
   setActionInfo('…');
@@ -930,7 +941,7 @@ function openDay(branch, date){
           if (!srv || !sameReadingSnapshot(dr, srv)) {
             state.readings[k] = dr;
             state.dirty.add(k);
-            state.failed[k] = 'لم تصل للسيرفر في الجلسة السابقة';
+            state.failed[k] = 'لم تُرسل في الجلسة السابقة';
             const kParts = k.split('|||');
             if (kParts[2] === 'تجميد') {
               const dn = parseTemp(dr.temp);
@@ -941,14 +952,14 @@ function openDay(branch, date){
           }
         });
         if (restored > 0) {
-          state.lastError = 'يوجد ' + arNum(restored) + ' قراءة كانت على جهازك فقط ولم تصل للسيرفر في الجلسة السابقة — اضغط «إعادة الإرسال الآن».';
+          state.lastError = 'يوجد ' + arNum(restored) + ' قراءة كانت على جهازك فقط ولم تُرسل في الجلسة السابقة — اضغط «إعادة الإرسال الآن».';
           const banner = document.createElement('div');
           banner.className = 'banner err';
           banner.style.maxWidth = '600px';
           banner.style.margin = '10px auto 0';
-          banner.innerHTML = '<b>تحذير:</b> تم استرجاع ' + arNum(restored) + ' قراءة <u>غير محفوظة على السيرفر</u> من الجلسة السابقة. ' +
+          banner.innerHTML = '<b>تحذير:</b> تم استرجاع ' + arNum(restored) + ' قراءة <u>لم تُرسل</u> من الجلسة السابقة. ' +
             '<div style="display:flex;gap:8px;margin-top:8px">' +
-              '<button style="border:none;background:var(--bad);color:#fff;border-radius:8px;padding:6px 12px;font-size:12.5px;font-weight:800;cursor:pointer" id="resendDraftBtn">إرسالها للسيرفر الآن</button>' +
+              '<button style="border:none;background:var(--bad);color:#fff;border-radius:8px;padding:6px 12px;font-size:12.5px;font-weight:800;cursor:pointer" id="resendDraftBtn">إرسال الآن</button>' +
               '<button style="border:1px solid var(--bad);background:transparent;color:var(--bad);border-radius:8px;padding:6px 12px;font-size:12.5px;font-weight:700;cursor:pointer" id="discardDraftBtn">تجاهل المسودة</button>' +
             '</div>';
           $('#sectionBody').parentNode.insertBefore(banner, $('#sectionBody'));
@@ -976,7 +987,7 @@ function openDay(branch, date){
     .catch(function(e){
       $('#wbSub').textContent = (state.user ? state.user + ' · ' : '') + fmtDate(date);
       $('#sectionBody').innerHTML =
-        '<div class="empty"><b style="color:var(--bad)">تعذّر تحميل بيانات الفرع من السيرفر</b><br><small>' + esc(e.message) + '</small><br><br>' +
+        '<div class="empty"><b style="color:var(--bad)">تعذّر تحميل بيانات الفرع</b><br><small>' + esc(e.message) + '</small><br><br>' +
         '<button class="btn primary" style="max-width:220px;margin:auto" id="retryDay">إعادة المحاولة</button></div>';
       const b = $('#retryDay');
       if (b) b.onclick = function(){ openDay(branch, date); };
@@ -986,7 +997,7 @@ function openDay(branch, date){
 function renderNoFridges(){
   $('#sectionChips').innerHTML = '';
   $('#progressBar').style.width = '0%';
-  $('#sectionBody').innerHTML = '<div class="empty">لا توجد ثلاجات محفوظة لهذا الفرع على السيرفر.</div>';
+  $('#sectionBody').innerHTML = '<div class="empty">لا توجد ثلاجات مضافة لهذا الفرع.</div>';
   $('#wbSub').textContent = (state.user ? state.user + ' · ' : '') + fmtDate(state.date);
   setActionInfo('لا توجد ثلاجات');
   $('#saveBtn').disabled = true;
@@ -994,17 +1005,17 @@ function renderNoFridges(){
   $('#prevBtn').disabled = true;
 }
 
-/* ---------- الحالة والإحصائيات (محفوظة على السيرفر فقط!) ---------- */
+/* ---------- الحالة والإحصائيات (المُرسَلة فقط!) ---------- */
 function statusByLabel(label){
   for (let i = 0; i < STATUSES.length; i++) if (STATUSES[i].label === label) return STATUSES[i];
   return label ? { key:'other', label:label, tone:'info', needsTemp:true } : null;
 }
 
 /* حالة الثلاجة الصارمة:
-   - 'saved'   : موجودة ومؤكدة في السيرفر ولا توجد تعديلات محلية لم تُحفظ
+   - 'saved'   : مُرسَلة ومؤكدة ولا توجد تعديلات محلية
    - 'sending' : يتم إرسالها حالياً
-   - 'failed'  : فشل وصولها للسيرفر
-   - 'dirty'   : تم تعديلها محلياً ولم تصل للسيرفر بعد
+   - 'failed'  : لم تُرسل
+   - 'dirty'   : تم تعديلها محلياً ولم تُرسل بعد
    - 'empty'   : فاضية
 */
 function fridgeSyncState(f, sectionName){
@@ -1073,7 +1084,7 @@ function updateSyncBanners(){
   if (failedKeys.length > 0) {
     errBox.classList.add('on');
     warnBox.classList.remove('on');
-    $('#syncErrorTitle').textContent = 'خطأ: ' + arNum(failedKeys.length) + ' ثلاجة لم تصل للسيرفر!';
+    $('#syncErrorTitle').textContent = 'خطأ: ' + arNum(failedKeys.length) + ' ثلاجة لم تُرسل!';
     const names = failedKeys.slice(0, 6).map(function(k){
       const parts = k.split('|||');
       return parts[1].toUpperCase() + (parts[3] ? ' (' + parts[3] + ')' : '');
@@ -1085,7 +1096,7 @@ function updateSyncBanners(){
   } else if (t.dirty > 0) {
     errBox.classList.remove('on');
     warnBox.classList.add('on');
-    $('#syncWarnText').textContent = 'لديك ' + arNum(t.dirty) + ' ثلاجة معدّلة على جهازك فقط — لم تُحفظ على السيرفر بعد.';
+    $('#syncWarnText').textContent = 'لديك ' + arNum(t.dirty) + ' ثلاجة معدّلة على جهازك فقط — لم تُرسل بعد.';
   } else {
     errBox.classList.remove('on');
     warnBox.classList.remove('on');
@@ -1102,8 +1113,8 @@ function refreshHeader(){
   state.sections.forEach(function(s){ alarms += sectionAlarms(s); });
 
   $('#wbSub').textContent = (state.user ? state.user + ' · ' : '') + fmtDate(state.date) +
-    ' · محفوظ بالسيرفر: ' + arNum(t.saved) + ' من ' + arNum(t.total) +
-    (t.failed ? ' · ' + arNum(t.failed) + ' فشل!' : (t.dirty ? ' · ' + arNum(t.dirty) + ' غير محفوظ' : '')) +
+    ' · مُرسَلة: ' + arNum(t.saved) + ' من ' + arNum(t.total) +
+    (t.failed ? ' · ' + arNum(t.failed) + ' لم تُرسل!' : (t.dirty ? ' · ' + arNum(t.dirty) + ' معلقة' : '')) +
     (alarms ? ' · ⚠ ' + arNum(alarms) + ' فوق الحد' : '');
   $('#progressBar').style.width = pct + '%';
 
@@ -1113,16 +1124,16 @@ function refreshHeader(){
     abEl.textContent = '';
   } else if (st.failed > 0) {
     abEl.className = 'ab-info err';
-    abEl.textContent = 'خطأ: ' + arNum(st.failed) + ' ثلاجة لم تصل للسيرفر في «' + sec.name + '» — أعد الإرسال!';
+    abEl.textContent = 'خطأ: ' + arNum(st.failed) + ' ثلاجة لم تُرسل في «' + sec.name + '» — أعد الإرسال!';
   } else if (st.dirty > 0) {
     abEl.className = 'ab-info err';
-    abEl.textContent = '«' + sec.name + '»: ' + arNum(st.saved) + ' من ' + arNum(st.total) + ' محفوظ بالسيرفر · ' + arNum(st.dirty) + ' غير محفوظ بعد';
+    abEl.textContent = '«' + sec.name + '»: ' + arNum(st.saved) + ' من ' + arNum(st.total) + ' مُرسَلة · ' + arNum(st.dirty) + ' لم تُرسل بعد';
   } else if (st.saved >= st.total && st.total > 0) {
     abEl.className = 'ab-info ok';
-    abEl.textContent = '✓ «' + sec.name + '»: كل الثلاجات (' + arNum(st.total) + ') مؤكدة ومحفوظة على السيرفر';
+    abEl.textContent = '✓ «' + sec.name + '»: كل الثلاجات (' + arNum(st.total) + ') مُرسَلة ومؤكدة';
   } else {
     abEl.className = 'ab-info';
-    abEl.textContent = '«' + sec.name + '»: ' + arNum(st.saved) + ' من ' + arNum(st.total) + ' محفوظ على السيرفر · متبقي ' + arNum(st.total - st.saved);
+    abEl.textContent = '«' + sec.name + '»: ' + arNum(st.saved) + ' من ' + arNum(st.total) + ' مُرسَلة · متبقي ' + arNum(st.total - st.saved);
   }
 
   const isLast = sec && state.active === state.sections.length - 1;
@@ -1130,7 +1141,7 @@ function refreshHeader(){
   $('#nextBtn').disabled = !sec || !!state.savingPromise;
   $('#prevBtn').disabled = !sec || state.active === 0 || !!state.savingPromise;
   $('#nextBtn').textContent = isLast ? 'تحقق وإنهاء' : 'التالي';
-  document.title = arNum(t.saved) + '/' + arNum(t.total) + ' محفوظ · ' + state.branch;
+  document.title = arNum(t.saved) + '/' + arNum(t.total) + ' مُرسَلة · ' + state.branch;
 }
 
 function refreshToolbarCounts(){
@@ -1142,9 +1153,9 @@ function refreshToolbarCounts(){
 
   const titleSpan = document.querySelector('#sectionBody .sec-title span');
   if (titleSpan) {
-    titleSpan.innerHTML = arNum(st.saved) + ' من ' + arNum(st.total) + ' محفوظ بالسيرفر' +
-      (st.failed ? ' · <b style="color:var(--bad)">' + arNum(st.failed) + ' فشل الحفظ</b>' : '') +
-      (st.dirty && !st.failed ? ' · <b style="color:var(--warn)">' + arNum(st.dirty) + ' غير محفوظ</b>' : '') +
+    titleSpan.innerHTML = arNum(st.saved) + ' من ' + arNum(st.total) + ' مُرسَلة' +
+      (st.failed ? ' · <b style="color:var(--bad)">' + arNum(st.failed) + ' لم تُرسل</b>' : '') +
+      (st.dirty && !st.failed ? ' · <b style="color:var(--warn)">' + arNum(st.dirty) + ' لم تُرسل</b>' : '') +
       (al ? ' · <b style="color:var(--bad)">' + arNum(al) + ' فوق الحد</b>' : '');
   }
   const fAll = document.querySelector('#sectionBody .flt-btn[data-flt="all"]');
@@ -1152,9 +1163,9 @@ function refreshToolbarCounts(){
   const fUns = document.querySelector('#sectionBody .flt-btn[data-flt="unsaved"]');
   const fAl  = document.querySelector('#sectionBody .flt-btn[data-flt="alarm"]');
   if (fAll) fAll.textContent = 'الكل (' + arNum(st.total) + ')';
-  if (fRem) fRem.textContent = 'غير محفوظة (' + arNum(rem) + ')';
+  if (fRem) fRem.textContent = 'لم تُرسل (' + arNum(rem) + ')';
   if (fUns) {
-    fUns.textContent = 'فشلت / معلقة (' + arNum(st.unsaved) + ')';
+    fUns.textContent = 'معلقة (' + arNum(st.unsaved) + ')';
     fUns.style.display = st.unsaved > 0 ? '' : 'none';
   }
   if (fAl) {
@@ -1163,7 +1174,7 @@ function refreshToolbarCounts(){
   }
 }
 
-/* علامة الصح ✓ لا تظهر أبداً إلا لو 100% محفوظة على السيرفر بدون أي تعديل أو خطأ */
+/* علامة الصح ✓ لا تظهر أبداً إلا لو 100% مُرسَلة بدون أي تعديل أو خطأ */
 function renderChips(){
   const box = $('#sectionChips');
   box.innerHTML = state.sections.map(function(s, i){
@@ -1227,9 +1238,9 @@ function applyCardVisibility(){
 
 function stateBadgeText(syncState, r){
   if (syncState === 'sending') return 'جارٍ الإرسال…';
-  if (syncState === 'failed') return 'لم تصل للسيرفر!';
-  if (syncState === 'dirty') return 'غير محفوظة';
-  if (syncState === 'saved') return 'محفوظة ✓ ' + arabicClock(r && r.time);
+  if (syncState === 'failed') return 'لم تُرسل!';
+  if (syncState === 'dirty') return 'لم تُرسل';
+  if (syncState === 'saved') return 'مُرسَلة ✓ ' + arabicClock(r && r.time);
   return 'فاضية';
 }
 
@@ -1243,17 +1254,17 @@ function renderSection(){
   const rem0 = st0.total - st0.saved;
 
   const head = '<div class="sec-title"><b>' + esc(sec.name) + '</b>' +
-    '<span>' + arNum(st0.saved) + ' من ' + arNum(st0.total) + ' محفوظ بالسيرفر' +
-    (st0.failed ? ' · <b style="color:var(--bad)">' + arNum(st0.failed) + ' فشل الحفظ</b>' : '') +
-    (st0.dirty && !st0.failed ? ' · <b style="color:var(--warn)">' + arNum(st0.dirty) + ' غير محفوظ</b>' : '') +
+    '<span>' + arNum(st0.saved) + ' من ' + arNum(st0.total) + ' مُرسَلة' +
+    (st0.failed ? ' · <b style="color:var(--bad)">' + arNum(st0.failed) + ' لم تُرسل</b>' : '') +
+    (st0.dirty && !st0.failed ? ' · <b style="color:var(--warn)">' + arNum(st0.dirty) + ' لم تُرسل</b>' : '') +
     (al0 ? ' · <b style="color:var(--bad)">' + arNum(al0) + ' فوق الحد</b>' : '') +
     '</span></div>';
 
   const toolbar = '<div class="sec-toolbar">' +
     '<div class="filter-row">' +
       '<button type="button" class="flt-btn' + (state.filter === 'all' ? ' on' : '') + '" data-flt="all">الكل (' + arNum(st0.total) + ')</button>' +
-      '<button type="button" class="flt-btn' + (state.filter === 'rem' ? ' on' : '') + '" data-flt="rem">غير محفوظة (' + arNum(rem0) + ')</button>' +
-      '<button type="button" class="flt-btn warn-flt' + (state.filter === 'unsaved' ? ' on' : '') + '" data-flt="unsaved"' + (st0.unsaved ? '' : ' style="display:none"') + '>فشلت / معلقة (' + arNum(st0.unsaved) + ')</button>' +
+      '<button type="button" class="flt-btn' + (state.filter === 'rem' ? ' on' : '') + '" data-flt="rem">لم تُرسل (' + arNum(rem0) + ')</button>' +
+      '<button type="button" class="flt-btn warn-flt' + (state.filter === 'unsaved' ? ' on' : '') + '" data-flt="unsaved"' + (st0.unsaved ? '' : ' style="display:none"') + '>معلقة (' + arNum(st0.unsaved) + ')</button>' +
       '<button type="button" class="flt-btn warn-flt' + (state.filter === 'alarm' ? ' on' : '') + '" data-flt="alarm"' + (al0 ? '' : ' style="display:none"') + '>فوق الحد (' + arNum(al0) + ')</button>' +
     '</div>' +
     (sec.fridges.length >= 6
@@ -1308,7 +1319,7 @@ function renderSection(){
         '</span>' +
       '</div>' +
 
-      '<div class="card-err">' + esc(errText ? ('⚠ لم تصل للسيرفر: ' + errText) : '') + '</div>' +
+      '<div class="card-err">' + esc(errText ? ('⚠ لم تُرسل: ' + errText) : '') + '</div>' +
 
       (coolingLabel === 'تجميد'
         ? '<div class="card-body freezer-body">' +
@@ -1374,14 +1385,17 @@ function updateHint(card){
 
   const currentCooling = f ? getFridgeCooling(f) : cooling;
   const val = parseTemp(r.temp);
+  const rangeErr = val !== null ? validateTempRange(currentCooling, val) : null;
   const limit = ALARM_ABOVE[currentCooling];
   const over = (limit !== undefined && val !== null && val > limit);
+  const hasWarn = over || !!rangeErr;
   const syncState = f ? fridgeSyncState(f, sec) : 'empty';
+  const stObj = statusByLabel(r.status);
 
   card.classList.toggle('is-failed', syncState === 'failed');
-  card.classList.toggle('is-dirty', syncState === 'dirty' && !over);
-  card.classList.toggle('alarm', over && syncState !== 'failed');
-  card.classList.toggle('is-done', syncState === 'saved' && !over);
+  card.classList.toggle('is-dirty', syncState === 'dirty' && !hasWarn);
+  card.classList.toggle('alarm', hasWarn && syncState !== 'failed');
+  card.classList.toggle('is-done', syncState === 'saved' && !hasWarn);
 
   const badge = card.querySelector('.alarm-badge');
   if (badge) badge.hidden = !over;
@@ -1389,8 +1403,12 @@ function updateHint(card){
   hint.classList.remove('over');
   if (!String(r.temp).trim()) {
     if (r.status) {
-      hint.textContent = 'اكتب الحرارة للحفظ';
-      hint.classList.add('over');
+      if (stObj && !stObj.needsTemp) {
+        hint.textContent = 'الحرارة اختيارية (' + r.status + ')';
+      } else {
+        hint.textContent = 'اكتب الحرارة للإرسال';
+        hint.classList.add('over');
+      }
     } else if (currentCooling === 'تجميد') {
       hint.textContent = state.positiveFreezers[rkey]
         ? 'وضع موجب (+) — اكتب الدرجة'
@@ -1403,6 +1421,9 @@ function updateHint(card){
     }
   } else if (val === null) {
     hint.textContent = 'رقم غير صحيح';
+    hint.classList.add('over');
+  } else if (rangeErr) {
+    hint.textContent = '⚠ ' + rangeErr;
     hint.classList.add('over');
   } else if (over) {
     hint.innerHTML = (currentCooling === 'تجميد' && val > 0 ? 'موجب · ' : '') + '⚠ الحد ' + num(limit) + '°';
@@ -1436,7 +1457,7 @@ function openConfirm(over){
   $('#confirmText').innerHTML =
     'يوجد ' + arNum(over.length) + ' قراءة متجاوزة للحد: ' +
     over.map(function(r){ return '«' + esc(r.code) + (r.subtype ? ' · ' + esc(r.subtype) : '') + '» ' + num(r.temp); }).join('، ') +
-    '<br>هل تريد تأكيد إرسالها وحفظها على السيرفر كما هي؟';
+    '<br>هل تريد تأكيد إرسالها كما هي؟';
   $('#confirmModal').classList.add('on');
 }
 
@@ -1455,14 +1476,14 @@ function paintCardState(rkey){
     el.textContent = stateBadgeText(syncState, r);
   }
   if (errEl) {
-    errEl.textContent = state.failed[rkey] ? ('⚠ لم تصل للسيرفر: ' + state.failed[rkey]) : '';
+    errEl.textContent = state.failed[rkey] ? ('⚠ لم تُرسل: ' + state.failed[rkey]) : '';
   }
   updateHint(card);
 }
 
 function setActionInfo(txt){ $('#abInfo').textContent = txt || ''; }
 
-/* ---------- تعديل القيم محلياً (يعلّم البطاقة فوراً كـ "غير محفوظة") ---------- */
+/* ---------- تعديل القيم محلياً (يعلّم البطاقة فوراً كـ "لم تُرسل") ---------- */
 function markLocalEdit(rkey, card){
   const srv = state.serverSaved[rkey];
   const cur = state.readings[rkey];
@@ -1623,6 +1644,8 @@ function collectSection(sec, onlyDirty){
       if (cooling === 'تجميد' && !state.positiveFreezers[rkey] && n > 0) {
         n = -n;
       }
+      const rangeErr = validateTempRange(cooling, n);
+      if (rangeErr) { problems.push(labelName + ': ' + rangeErr); return; }
       rows.push({
         rkey: rkey,
         section: sec.name, code: f.code, cooling: cooling, subtype: subtype, type: fullType,
@@ -1639,7 +1662,7 @@ function collectSection(sec, onlyDirty){
   return { rows: rows, problems: problems };
 }
 
-/* ---------- الحفظ الصارم على السيرفر بدون أي فشل صامت ---------- */
+/* ---------- الإرسال الصارم بدون أي فشل صامت ---------- */
 function scheduleAutosave(){
   clearTimeout(state.timer);
   state.timer = setTimeout(function(){
@@ -1718,7 +1741,7 @@ function saveSection(opts){
 
   const p = apiPost(payload)
     .then(function(res){
-      /* لو الخادم الإصدار 8 أرجع savedKeys نعتمدها بالحرف */
+      /* لو الإصدار الجديد أرجع savedKeys نعتمدها بالحرف */
       if (Array.isArray(res.savedKeys)) {
         const confirmedSet = {};
         res.savedKeys.forEach(function(k){ confirmedSet[k] = 1; });
@@ -1728,7 +1751,7 @@ function saveSection(opts){
         applyConfirmedRows(confirmedRows, snapshots, res.time || nowClock());
 
         if (missedRows.length > 0) {
-          const reason = 'السيرفر لم يؤكد حفظ ' + arNum(missedRows.length) + ' ثلاجة';
+          const reason = 'لم يتم تأكيد إرسال ' + arNum(missedRows.length) + ' ثلاجة';
           markRowsFailed(missedRows, reason);
           throw new Error(reason);
         }
@@ -1739,7 +1762,7 @@ function saveSection(opts){
       return verifySavedRowsOnServer(sec, c.rows).then(function(vr){
         applyConfirmedRows(vr.confirmed, snapshots, res.time || nowClock());
         if (vr.missing.length > 0) {
-          const reason = 'التحقق من الشيت أظهر أن ' + arNum(vr.missing.length) + ' ثلاجة لم تُحفظ';
+          const reason = 'التحقق من الشيت أظهر أن ' + arNum(vr.missing.length) + ' ثلاجة لم تُرسل';
           markRowsFailed(vr.missing, reason);
           throw new Error(reason);
         }
@@ -1753,7 +1776,7 @@ function saveSection(opts){
           applyConfirmedRows(vr.confirmed, snapshots, nowClock());
         }
         if (vr.missing.length > 0) {
-          const reason = (err && err.message) ? err.message : 'تعذّر التأكد من وصول البيانات للسيرفر';
+          const reason = (err && err.message) ? err.message : 'تعذّر التأكد من إرسال البيانات';
           markRowsFailed(vr.missing, reason);
           return { ok: false, error: reason, missing: vr.missing };
         }
@@ -1766,11 +1789,11 @@ function saveSection(opts){
 
       if (result.ok) {
         if (!opts.silent) {
-          toast('تم تأكيد حفظ ' + arNum(result.saved) + ' ثلاجة على السيرفر ✓', 'ok');
+          toast('تم تأكيد إرسال ' + arNum(result.saved) + ' ثلاجة ✓', 'ok');
         }
       } else {
         /* لا نكتم الخطأ أبداً حتى في الحفظ التلقائي! */
-        toast('خطأ: لم تصل البيانات للسيرفر! (' + arNum(result.missing ? result.missing.length : 0) + ' ثلاجة)', 'bad');
+        toast('خطأ: لم تُرسل البيانات! (' + arNum(result.missing ? result.missing.length : 0) + ' ثلاجة)', 'bad');
       }
 
       saveDraftReadings();
@@ -1780,7 +1803,7 @@ function saveSection(opts){
       updateSyncBanners();
       c.rows.forEach(function(r){ paintCardState(r.rkey); });
       if (state.filter === 'rem' || state.filter === 'unsaved') applyCardVisibility();
-      if (!state.savingPromise) $('#saveBtn').textContent = 'حفظ القسم على السيرفر';
+      if (!state.savingPromise) $('#saveBtn').textContent = 'إرسال القسم';
 
       return result;
     });
@@ -1813,7 +1836,7 @@ function applyConfirmedRows(rows, snapshots, time){
 }
 
 function markRowsFailed(rows, reason){
-  state.lastError = reason || 'فشل الحفظ على السيرفر';
+  state.lastError = reason || 'لم يتم الإرسال';
   rows.forEach(function(r){
     state.dirty.add(r.rkey);
     state.failed[r.rkey] = state.lastError;
@@ -1864,10 +1887,10 @@ function saveAllDirtySections(){
   });
   return chain.then(function(){
     if (failedCount > 0) {
-      toast('لا تزال توجد بيانات لم تصل للسيرفر — راجع رسالة الخطأ الحمراء', 'bad');
+      toast('لا تزال توجد بيانات لم تُرسل — راجع رسالة الخطأ الحمراء', 'bad');
       return { ok: false };
     }
-    toast('تم إرسال وتأكيد جميع القراءات المعلقة على السيرفر ✓', 'ok');
+    toast('تم إرسال وتأكيد جميع القراءات المعلقة ✓', 'ok');
     return { ok: true };
   });
 }
@@ -1876,25 +1899,25 @@ function showProblems(problems, sec, readyCount){
   const box = $('#problems');
   const msgs = problems.slice(0, 8);
   const extra = problems.length > 8 ? ' و' + arNum(problems.length - 8) + ' ثلاجة أخرى' : '';
-  box.innerHTML = '<b>خطأ: ' + arNum(problems.length) + ' ثلاجة غير مكتملة في «' + esc(sec.name) + '»</b><ul>' +
+  box.innerHTML = '<b>خطأ: ' + arNum(problems.length) + ' ثلاجة بها أخطاء أو غير مكتملة في «' + esc(sec.name) + '»</b><ul>' +
     msgs.map(function(p){ return '<li>' + esc(p) + '</li>'; }).join('') +
     (extra ? '<li>' + extra + '</li>' : '') +
     '</ul>' +
     (readyCount > 0
-      ? '<div style="margin-top:6px;font-weight:800">اضغط الزر مرة ثانية لإرسال وحفظ ' + arNum(readyCount) + ' ثلاجة مكتملة فقط (والباقي سيبقى بدون علامة ✓).</div>'
+      ? '<div style="margin-top:6px;font-weight:800">اضغط الزر مرة ثانية لإرسال ' + arNum(readyCount) + ' ثلاجة صحيحة فقط (والباقي سيبقى بدون علامة ✓).</div>'
       : '');
   box.style.display = 'block';
-  $('#saveBtn').textContent = readyCount > 0 ? 'حفظ المكتمل فقط (' + arNum(readyCount) + ')' : 'حفظ القسم على السيرفر';
+  $('#saveBtn').textContent = readyCount > 0 ? 'إرسال الصحيح فقط (' + arNum(readyCount) + ')' : 'إرسال القسم';
   state.force = readyCount > 0;
 }
 function hideProblems(){
   const box = $('#problems');
   box.style.display = 'none';
   box.innerHTML = '';
-  if (!state.savingPromise) $('#saveBtn').textContent = 'حفظ القسم على السيرفر';
+  if (!state.savingPromise) $('#saveBtn').textContent = 'إرسال القسم';
 }
 
-/* ---------- التحقق النهائي من السيرفر مباشرة لكل الأقسام ---------- */
+/* ---------- التحقق النهائي مباشرة لكل الأقسام ---------- */
 function runFinalServerAudit(){
   const cur = activeSection();
   const prep = (cur && hasDirtyIn(cur))
@@ -1934,8 +1957,8 @@ function runFinalServerAudit(){
           totalConfirmed++;
         } else {
           const reason = state.failed[k]
-            ? 'فشل الإرسال للسيرفر'
-            : (state.dirty.has(k) ? 'معدّلة ولم تُحفظ' : 'لم تصل للسيرفر / فاضية');
+            ? 'لم تُرسل'
+            : (state.dirty.has(k) ? 'معدّلة ولم تُرسل' : 'لم تُرسل / فاضية');
           missing.push({ label: fridgeLabel(f), reason: reason });
         }
       });
@@ -1944,17 +1967,17 @@ function runFinalServerAudit(){
 
     if (missingBySection.length === 0 && totalFridges > 0) {
       openAlert({
-        title: 'تم تأكيد الحفظ من السيرفر ✓',
+        title: 'تم تأكيد الإرسال ✓',
         tone: 'ok',
-        html: '<p style="color:var(--ok);font-weight:700;margin:0">كل الثلاجات (' + arNum(totalConfirmed) + ' من ' + arNum(totalFridges) + ') موجودة ومؤكدة في الشيت لليوم.</p>',
+        html: '<p style="color:var(--ok);font-weight:700;margin:0">كل الثلاجات (' + arNum(totalConfirmed) + ' من ' + arNum(totalFridges) + ') مُرسَلة ومؤكدة في الشيت لليوم.</p>',
         buttons: [{ label: 'تمام', cls: 'okbtn' }]
       });
       return;
     }
 
     const totalMissing = totalFridges - totalConfirmed;
-    let html = '<p style="color:var(--bad);font-weight:800;margin:0 0 8px">تحذير: ' + arNum(totalMissing) + ' ثلاجة غير محفوظة على السيرفر من أصل ' + arNum(totalFridges) + '!</p>' +
-               '<p style="margin:0 0 8px">لم يتم وضع علامة ✓ لأن الثلاجات التالية لم تصل للسيرفر بعد:</p>';
+    let html = '<p style="color:var(--bad);font-weight:800;margin:0 0 8px">تحذير: ' + arNum(totalMissing) + ' ثلاجة لم تُرسل من أصل ' + arNum(totalFridges) + '!</p>' +
+               '<p style="margin:0 0 8px">لم يتم وضع علامة ✓ لأن الثلاجات التالية لم تُرسل بعد:</p>';
     missingBySection.slice(0, 10).forEach(function(ms){
       html += '<div class="audit-sec"><b>' + esc(ms.name) + ' (' + arNum(ms.missing.length) + ')</b><ul>' +
         ms.missing.slice(0, 6).map(function(m){ return '<li>' + esc(m.label) + ' — ' + esc(m.reason) + '</li>'; }).join('') +
@@ -1988,7 +2011,7 @@ function runFinalServerAudit(){
     }
 
     openAlert({
-      title: 'خطأ: توجد ثلاجات لم تصل للسيرفر!',
+      title: 'خطأ: توجد ثلاجات لم تُرسل!',
       tone: 'bad',
       html: html,
       buttons: buttons
@@ -1996,7 +2019,7 @@ function runFinalServerAudit(){
   }).catch(function(err){
     refreshHeader();
     openAlert({
-      title: 'فشل التحقق من السيرفر!',
+      title: 'فشل التحقق!',
       tone: 'bad',
       html: '<p style="color:var(--bad);font-weight:700;margin:0">تعذّر التأكد من وصول القراءات للشيت: ' + esc(err.message) + '</p>' +
             '<p style="margin:8px 0 0">لا تغلق الصفحة قبل التأكد من اتصال الإنترنت وإعادة المحاولة.</p>',
@@ -2027,11 +2050,11 @@ function goSection(i, viaNext){
   const afterSave = function(res){
     if (res && res.ok === false && res.missing && res.missing.length > 0) {
       openAlert({
-        title: 'خطأ: لم تصل بيانات «' + cur.name + '» للسيرفر!',
+        title: 'خطأ: لم تُرسل بيانات «' + cur.name + '»!',
         tone: 'bad',
-        html: '<p style="color:var(--bad);font-weight:700;margin:0">' + arNum(res.missing.length) + ' ثلاجة فشل حفظها في الشيت:</p><ul>' +
+        html: '<p style="color:var(--bad);font-weight:700;margin:0">' + arNum(res.missing.length) + ' ثلاجة لم تُرسل للشيت:</p><ul>' +
               res.missing.slice(0, 8).map(function(m){ return '<li>' + esc(m.code) + (m.subtype ? ' (' + esc(m.subtype) + ')' : '') + '</li>'; }).join('') +
-              '</ul><p style="margin:8px 0 0">السبب: ' + esc(res.error || 'انقطع الاتصال بالسيرفر') + '</p>',
+              '</ul><p style="margin:8px 0 0">السبب: ' + esc(res.error || 'انقطع الاتصال') + '</p>',
         buttons: [
           { label: 'إعادة الإرسال الآن', cls: 'danger', onClick: function(){ goSection(i, viaNext); } },
           { label: 'البقاء في القسم', cls: 'ghost' }
@@ -2040,7 +2063,7 @@ function goSection(i, viaNext){
       return;
     }
 
-    /* لو ضغط «التالي» ومازال بالقسم ثلاجات غير مكتملة أو غير محفوظة على السيرفر */
+    /* لو ضغط «التالي» ومازال بالقسم ثلاجات غير مكتملة أو لم تُرسل */
     if (viaNext) {
       const st = sectionStats(cur);
       if (st.saved < st.total) {
@@ -2048,13 +2071,16 @@ function goSection(i, viaNext){
           return !isConfirmedOnServer(f, cur.name);
         });
         openAlert({
-          title: 'تنبيه: ' + arNum(missingList.length) + ' ثلاجة غير محفوظة في «' + cur.name + '»',
+          title: 'تنبيه: ' + arNum(missingList.length) + ' ثلاجة لم تُرسل في «' + cur.name + '»',
           tone: 'bad',
-          html: '<p style="color:var(--bad);font-weight:700;margin:0">هذا القسم لن يحصل على علامة ✓ لأن الثلاجات التالية لم تصل للسيرفر:</p><ul>' +
+          html: '<p style="color:var(--bad);font-weight:700;margin:0">هذا القسم لن يحصل على علامة ✓ لأن الثلاجات التالية لم تُرسل بعد:</p><ul>' +
                 missingList.slice(0, 8).map(function(f){
                   const sync = fridgeSyncState(f, cur.name);
-                  const note = sync === 'failed' ? 'فشل الإرسال' : (sync === 'dirty' ? 'غير مكتملة أو غير محفوظة' : 'فاضية');
-                  return '<li>' + esc(fridgeLabel(f)) + ' — ' + note + '</li>';
+                  const rf = readingOfFridge(f, cur.name);
+                  const valf = parseTemp(rf.temp);
+                  const rErr = valf !== null ? validateTempRange(getFridgeCooling(f), valf) : null;
+                  const note = rErr ? rErr : (sync === 'failed' ? 'معلقة' : (sync === 'dirty' ? 'غير مكتملة أو لم تُرسل' : 'فاضية'));
+                  return '<li>' + esc(fridgeLabel(f)) + ' — ' + esc(note) + '</li>';
                 }).join('') +
                 (missingList.length > 8 ? '<li>و' + arNum(missingList.length - 8) + ' ثلاجة أخرى</li>' : '') +
                 '</ul>',
@@ -2107,9 +2133,9 @@ function bind(){
   $('#backBtn').addEventListener('click', function(){
     if (state.dirty.size > 0 || Object.keys(state.failed).length > 0) {
       openAlert({
-        title: 'تحذير: توجد بيانات لم تصل للسيرفر!',
+        title: 'تحذير: توجد بيانات لم تُرسل!',
         tone: 'bad',
-        html: '<p style="color:var(--bad);font-weight:700;margin:0">لديك ' + arNum(Math.max(state.dirty.size, Object.keys(state.failed).length)) + ' قراءة غير محفوظة على السيرفر بعد.</p>' +
+        html: '<p style="color:var(--bad);font-weight:700;margin:0">لديك ' + arNum(Math.max(state.dirty.size, Object.keys(state.failed).length)) + ' قراءة لم تُرسل بعد.</p>' +
               '<p style="margin:8px 0 0">يفضل إرسالها الآن قبل الخروج حتى لا تضيع منك.</p>',
         buttons: [
           { label: 'إرسال الكل الآن', cls: 'danger', onClick: function(){
@@ -2195,7 +2221,7 @@ function bind(){
   });
   window.addEventListener('online', function(){
     if (state.dirty.size > 0 || Object.keys(state.failed).length > 0) {
-      toast('عاد الاتصال — جارٍ محاولة إرسال البيانات المعلقة للسيرفر…', 'warn');
+      toast('عاد الاتصال — جارٍ محاولة إرسال البيانات المعلقة…', 'warn');
       saveAllDirtySections();
     }
   });
