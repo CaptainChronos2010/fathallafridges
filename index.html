@@ -245,11 +245,30 @@
     display:flex; align-items:center; justify-content:center;
   }
   .sign:active{ background:var(--brand-soft); border-color:var(--brand); }
+  .freezer-body{ flex-direction:column; gap:10px; }
+  .freezer-body .status-col{ width:100%; }
+  .freezer-body .temp-col{ width:100%; }
+  .freezer-temp-row{ display:flex; direction:rtl; align-items:stretch; gap:8px; }
+  .sign-seg{
+    display:flex; flex:1; gap:5px; direction:rtl;
+  }
+  .sign-opt{
+    flex:1; height:48px; border:1.5px solid var(--line); background:var(--bg);
+    border-radius:10px; font-size:13px; font-weight:800; color:var(--muted);
+    display:flex; align-items:center; justify-content:center; gap:3px;
+    white-space:nowrap; padding:0 8px;
+  }
+  .sign-opt.neg.on{ background:var(--black); border-color:var(--black); color:#fff; }
+  @media (prefers-color-scheme: dark){
+    .sign-opt.neg.on{ background:#3A3A3A; border-color:#5A5A5A; color:#fff; }
+  }
+  .sign-opt.pos.on{ background:var(--bad); border-color:var(--bad); color:#fff; }
   .temp{
     width:78px; height:48px; text-align:center; font-size:21px; font-weight:800;
     border:1.5px solid var(--line); border-radius:10px; background:var(--card); outline:none;
     direction:ltr; unicode-bidi:isolate; font-variant-numeric:tabular-nums;
   }
+  .freezer-temp-row .temp{ width:96px; flex:0 0 96px; }
   .temp:focus{ border-color:var(--brand); box-shadow:0 0 0 3px var(--brand-soft); }
   .temp::placeholder{ font-size:13px; font-weight:600; color:var(--muted); }
 
@@ -497,7 +516,8 @@ const state = {
   force: false,
   filter: 'all',
   search: '',
-  pendingOverRows: null
+  pendingOverRows: null,
+  positiveFreezers: {}   // { [rkey]: true } فقط لو المراقب اختار «موجب (+)» يدوياً لثلاجة تجميد
 };
 
 /* ---------- أدوات ---------- */
@@ -888,8 +908,14 @@ function openDay(branch, date){
     .then(function(d){
       applyServerDayData(d);
       state.readings = {};
+      state.positiveFreezers = {};
       Object.keys(state.serverSaved).forEach(function(k){
         state.readings[k] = Object.assign({}, state.serverSaved[k]);
+        const parts = k.split('|||');
+        if (parts[2] === 'تجميد') {
+          const n = parseTemp(state.serverSaved[k].temp);
+          if (n !== null && n > 0) state.positiveFreezers[k] = true;
+        }
       });
 
       if (!state.sections.length) return renderNoFridges();
@@ -905,6 +931,12 @@ function openDay(branch, date){
             state.readings[k] = dr;
             state.dirty.add(k);
             state.failed[k] = 'لم تصل للسيرفر في الجلسة السابقة';
+            const kParts = k.split('|||');
+            if (kParts[2] === 'تجميد') {
+              const dn = parseTemp(dr.temp);
+              if (dn !== null && dn > 0) state.positiveFreezers[k] = true;
+              else delete state.positiveFreezers[k];
+            }
             restored++;
           }
         });
@@ -1278,21 +1310,40 @@ function renderSection(){
 
       '<div class="card-err">' + esc(errText ? ('⚠ لم تصل للسيرفر: ' + errText) : '') + '</div>' +
 
-      '<div class="card-body">' +
-        '<div class="status-col">' +
-          '<div class="flabel">الحالة</div>' +
-          '<div class="seg">' + statusBtns + '</div>' +
-        '</div>' +
-        '<div class="temp-col">' +
-          '<div class="flabel">الحرارة</div>' +
-          '<div class="temp-row">' +
-            '<button type="button" class="sign" data-act="sign" aria-label="سالب">−</button>' +
-            '<input class="temp" dir="ltr" inputmode="decimal" enterkeyhint="next" autocomplete="off" ' +
-              'value="' + esc(r.temp) + '" placeholder="°م">' +
-          '</div>' +
-          '<div class="hint"></div>' +
-        '</div>' +
-      '</div>' +
+      (coolingLabel === 'تجميد'
+        ? '<div class="card-body freezer-body">' +
+            '<div class="status-col">' +
+              '<div class="flabel">الحالة</div>' +
+              '<div class="seg">' + statusBtns + '</div>' +
+            '</div>' +
+            '<div class="temp-col">' +
+              '<div class="flabel">الحرارة (سالب تلقائي للتجميد — اختر «+ موجب» فقط لو فوق الصفر)</div>' +
+              '<div class="freezer-temp-row">' +
+                '<div class="sign-seg">' +
+                  '<button type="button" class="sign-opt neg' + (!state.positiveFreezers[rkey] ? ' on' : '') + '" data-act="sign-neg">− سالب</button>' +
+                  '<button type="button" class="sign-opt pos' + (state.positiveFreezers[rkey] ? ' on' : '') + '" data-act="sign-pos">+ موجب</button>' +
+                '</div>' +
+                '<input class="temp" dir="ltr" inputmode="decimal" enterkeyhint="next" autocomplete="off" ' +
+                  'value="' + esc(r.temp) + '" placeholder="' + (state.positiveFreezers[rkey] ? '+°م' : '-°م') + '">' +
+              '</div>' +
+              '<div class="hint"></div>' +
+            '</div>' +
+          '</div>'
+        : '<div class="card-body">' +
+            '<div class="status-col">' +
+              '<div class="flabel">الحالة</div>' +
+              '<div class="seg">' + statusBtns + '</div>' +
+            '</div>' +
+            '<div class="temp-col">' +
+              '<div class="flabel">الحرارة</div>' +
+              '<div class="temp-row">' +
+                '<button type="button" class="sign" data-act="sign" aria-label="سالب">−</button>' +
+                '<input class="temp" dir="ltr" inputmode="decimal" enterkeyhint="next" autocomplete="off" ' +
+                  'value="' + esc(r.temp) + '" placeholder="°م">' +
+              '</div>' +
+              '<div class="hint"></div>' +
+            '</div>' +
+          '</div>') +
 
       '<details class="note"' + (r.note ? ' open' : '') + '>' +
         '<summary>ملاحظة (اختياري)</summary>' +
@@ -1340,6 +1391,11 @@ function updateHint(card){
     if (r.status) {
       hint.textContent = 'اكتب الحرارة للحفظ';
       hint.classList.add('over');
+    } else if (currentCooling === 'تجميد') {
+      hint.textContent = state.positiveFreezers[rkey]
+        ? 'وضع موجب (+) — اكتب الدرجة'
+        : 'سالب تلقائي (−) — لو موجب اختر «+ موجب»';
+      if (state.positiveFreezers[rkey]) hint.classList.add('over');
     } else if (currentCooling === 'حفظ ساخن') {
       hint.textContent = 'أدخل درجة الحرارة (°م)';
     } else {
@@ -1349,7 +1405,7 @@ function updateHint(card){
     hint.textContent = 'رقم غير صحيح';
     hint.classList.add('over');
   } else if (over) {
-    hint.innerHTML = '⚠ الحد ' + num(limit) + '°';
+    hint.innerHTML = (currentCooling === 'تجميد' && val > 0 ? 'موجب · ' : '') + '⚠ الحد ' + num(limit) + '°';
     hint.classList.add('over');
   } else {
     hint.textContent = '✓ ضمن الحد';
@@ -1426,6 +1482,32 @@ function markLocalEdit(rkey, card){
   scheduleAutosave();
 }
 
+function applyFreezerSign(raw, rkey){
+  let s = String(raw === null || raw === undefined ? '' : raw).trim();
+  if (/^\+/.test(s)) {
+    state.positiveFreezers[rkey] = true;
+  } else if (/^[-−–—]/.test(s)) {
+    delete state.positiveFreezers[rkey];
+  }
+  const isPos = !!state.positiveFreezers[rkey];
+  const mag = s.replace(/^[+\-−–—\s]+/, '');
+  if (!mag) return '';
+  if (isPos) return mag;
+  const n = parseTemp(mag);
+  if (n === 0) return mag;
+  return '-' + mag;
+}
+
+function syncFreezerSignButtons(card, rkey){
+  const isPos = !!state.positiveFreezers[rkey];
+  const negBtn = card.querySelector('[data-act="sign-neg"]');
+  const posBtn = card.querySelector('[data-act="sign-pos"]');
+  const input = card.querySelector('.temp');
+  if (negBtn) negBtn.classList.toggle('on', !isPos);
+  if (posBtn) posBtn.classList.toggle('on', isPos);
+  if (input) input.placeholder = isPos ? '+°م' : '-°م';
+}
+
 function onInput(e){
   const input = e.target;
   if (input.id === 'secSearch') {
@@ -1440,7 +1522,17 @@ function onInput(e){
   const r = state.readings[rkey] || (state.readings[rkey] = { temp:'', status:'', note:'', time:'' });
 
   if (input.classList.contains('temp')) {
-    r.temp = input.value;
+    if (card.dataset.cooling === 'تجميد') {
+      const normalized = applyFreezerSign(input.value, rkey);
+      if (input.value !== normalized) {
+        input.value = normalized;
+        try { input.setSelectionRange(normalized.length, normalized.length); } catch (err) {}
+      }
+      syncFreezerSignButtons(card, rkey);
+      r.temp = normalized;
+    } else {
+      r.temp = input.value;
+    }
     if (!r.status && parseTemp(r.temp) !== null) {
       r.status = STATUSES[0].label;
       card.querySelectorAll('.seg-btn').forEach(function(b){
@@ -1485,6 +1577,20 @@ function onClick(e){
     if (needs && !String(r.temp).trim()) input.focus();
   }
 
+  if (btn.dataset.act === 'sign-neg' || btn.dataset.act === 'sign-pos') {
+    const input = card.querySelector('.temp');
+    if (btn.dataset.act === 'sign-pos') state.positiveFreezers[rkey] = true;
+    else delete state.positiveFreezers[rkey];
+    syncFreezerSignButtons(card, rkey);
+    const mag = String(input.value || '').trim().replace(/^[+\-−–—\s]+/, '');
+    const nextVal = !mag ? '' : (state.positiveFreezers[rkey] ? mag : (parseTemp(mag) === 0 ? mag : '-' + mag));
+    input.value = nextVal;
+    r.temp = nextVal;
+    markLocalEdit(rkey, card);
+    input.focus();
+    return;
+  }
+
   if (btn.dataset.act === 'sign') {
     const input = card.querySelector('.temp');
     const v = input.value.trim();
@@ -1512,8 +1618,11 @@ function collectSection(sec, onlyDirty){
     if (!r.status) { problems.push(labelName + ': لم تختر الحالة'); return; }
     if (st && st.needsTemp && !tempStr) { problems.push(labelName + ': لم تكتب درجة الحرارة'); return; }
     if (tempStr) {
-      const n = parseTemp(tempStr);
+      let n = parseTemp(tempStr);
       if (n === null) { problems.push(labelName + ': درجة الحرارة غير صحيحة'); return; }
+      if (cooling === 'تجميد' && !state.positiveFreezers[rkey] && n > 0) {
+        n = -n;
+      }
       rows.push({
         rkey: rkey,
         section: sec.name, code: f.code, cooling: cooling, subtype: subtype, type: fullType,
