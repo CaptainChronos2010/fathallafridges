@@ -175,6 +175,7 @@
   .card{
     background:var(--card); border:1.5px solid var(--line); border-radius:var(--r);
     padding:12px; margin-bottom:10px; box-shadow:var(--shadow);
+    content-visibility:auto; contain-intrinsic-size:165px;
   }
   .card.is-done{ border-color:var(--ok); }
   .card.is-dirty{ border-color:var(--warn); }
@@ -496,6 +497,9 @@ const state = {
   active: 0,
   savingPromise: null,   // لضمان عدم تجاهل أي طلب حفظ أثناء الإرسال
   timer: null,
+  draftTimer: null,
+  uiTimer: null,
+  searchTimer: null,
   force: false,
   filter: 'all',
   search: '',
@@ -651,8 +655,11 @@ function sameReadingSnapshot(cur, snap){
 
 /* ---------- الشبكة ---------- */
 function fetchJSON(url, opts, timeoutMs){
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return Promise.reject(new Error('لا يوجد اتصال بالإنترنت حالياً'));
+  }
   const ctrl = new AbortController();
-  const timer = setTimeout(function(){ ctrl.abort(); }, timeoutMs || 25000);
+  const timer = setTimeout(function(){ ctrl.abort(); }, timeoutMs || 12000);
   const o = Object.assign({}, opts || {}, { signal: ctrl.signal, cache: 'no-store' });
   return fetch(url, o).then(function(res){
     clearTimeout(timer);
@@ -683,8 +690,10 @@ function apiPost(payload){
   return fetchJSON(API_URL, { method:'POST', body: JSON.stringify(payload), redirect:'follow' });
 }
 
-/* ---------- مسودة محلية (لا تُحسب أبداً كمحفوظة) ---------- */
-function saveDraftReadings(){
+/* ---------- مسودة محلية (تُكتب بتأخير خفيف حتى لا تثقّل الكتابة) ---------- */
+function flushDraftReadings(){
+  clearTimeout(state.draftTimer);
+  state.draftTimer = null;
   if (!state.branch || !state.date) return;
   try {
     const out = {};
@@ -696,6 +705,10 @@ function saveDraftReadings(){
       branch: state.branch, date: state.date, readings: out, ts: Date.now()
     }));
   } catch (e) {}
+}
+function saveDraftReadings(){
+  clearTimeout(state.draftTimer);
+  state.draftTimer = setTimeout(flushDraftReadings, 600);
 }
 function loadDraftReadings(branch, date){
   try {
@@ -1121,8 +1134,8 @@ function refreshHeader(){
 
   const isLast = sec && state.active === state.sections.length - 1;
   $('#saveBtn').disabled = !sec || !!state.savingPromise;
-  $('#nextBtn').disabled = !sec || !!state.savingPromise;
-  $('#prevBtn').disabled = !sec || state.active === 0 || !!state.savingPromise;
+  $('#nextBtn').disabled = !sec;
+  $('#prevBtn').disabled = !sec || state.active === 0;
   $('#nextBtn').textContent = isLast ? 'تحقق وإنهاء' : 'التالي';
   document.title = arNum(t.saved) + '/' + arNum(t.total) + ' مُرسَلة · ' + state.branch;
 }
@@ -1158,7 +1171,7 @@ function refreshToolbarCounts(){
 }
 
 /* علامة الصح ✓ لا تظهر أبداً إلا لو 100% مُرسَلة بدون أي تعديل أو خطأ */
-function renderChips(){
+function renderChips(shouldScroll){
   const box = $('#sectionChips');
   box.innerHTML = state.sections.map(function(s, i){
     const st = sectionStats(s);
@@ -1183,8 +1196,10 @@ function renderChips(){
       badge +
       '</button>';
   }).join('');
-  const on = box.querySelector('.chip.on');
-  if (on && on.scrollIntoView) on.scrollIntoView({ block:'nearest', inline:'center', behavior:'smooth' });
+  if (shouldScroll) {
+    const on = box.querySelector('.chip.on');
+    if (on && on.scrollIntoView) on.scrollIntoView({ block:'nearest', inline:'center', behavior:'auto' });
+  }
 }
 
 function applyCardVisibility(){
@@ -1429,8 +1444,8 @@ function openConfirm(over){
   $('#confirmModal').classList.add('on');
 }
 
-function paintCardState(rkey){
-  const card = findCardByRkey(rkey);
+function paintCardState(rkey, knownCard){
+  const card = knownCard || findCardByRkey(rkey);
   if (!card) return;
   const f = findFridge(card.dataset.section, card.dataset.code, card.dataset.cooling, card.dataset.subtype);
   if (!f) return;
@@ -1451,7 +1466,18 @@ function paintCardState(rkey){
 
 function setActionInfo(txt){ $('#abInfo').textContent = txt || ''; }
 
-/* ---------- تعديل القيم محلياً (يعلّم البطاقة فوراً كـ "لم تُرسل") ---------- */
+function scheduleUiRefresh(){
+  if (state.uiTimer) return;
+  state.uiTimer = setTimeout(function(){
+    state.uiTimer = null;
+    renderChips(false);
+    refreshToolbarCounts();
+    refreshHeader();
+    updateSyncBanners();
+  }, 180);
+}
+
+/* ---------- تعديل القيم محلياً (يعلّم البطاقة فوراً كـ "لم تُرسل" بدون ثقل) ---------- */
 function markLocalEdit(rkey, card){
   const srv = state.serverSaved[rkey];
   const cur = state.readings[rkey];
@@ -1462,12 +1488,9 @@ function markLocalEdit(rkey, card){
     state.dirty.add(rkey);
     delete state.failed[rkey];
   }
-  paintCardState(rkey);
+  paintCardState(rkey, card);
   saveDraftReadings();
-  renderChips();
-  refreshToolbarCounts();
-  refreshHeader();
-  updateSyncBanners();
+  scheduleUiRefresh();
   scheduleAutosave();
 }
 
@@ -1513,7 +1536,8 @@ function onInput(e){
   const input = e.target;
   if (input.id === 'secSearch') {
     state.search = input.value;
-    applyCardVisibility();
+    clearTimeout(state.searchTimer);
+    state.searchTimer = setTimeout(applyCardVisibility, 120);
     return;
   }
 
@@ -1650,13 +1674,14 @@ function collectSection(sec, onlyDirty){
 function scheduleAutosave(){
   clearTimeout(state.timer);
   state.timer = setTimeout(function(){
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     const sec = activeSection();
     if (!sec || state.savingPromise) return;
     if (!hasDirtyIn(sec)) return;
     const c = collectSection(sec, true);
     if (!c.rows.length) return;
     saveSection({ silent:true, force:true, onlyDirty:true });
-  }, 1400);
+  }, 5000);
 }
 
 function saveSection(opts){
@@ -1754,15 +1779,21 @@ function saveSection(opts){
       });
     })
     .catch(function(err){
-      /* محاولة تحقق أخيرة في حال نجحت الكتابة لكن انقطع الرد */
+      const msg = (err && err.message) ? err.message : 'تعذّر التأكد من إرسال البيانات';
+      const isOffline = (typeof navigator !== 'undefined' && navigator.onLine === false);
+      const maybeSent = !isOffline && msg.indexOf('بطيء') > -1;
+      if (!maybeSent) {
+        markRowsFailed(c.rows, msg);
+        return { ok: false, error: msg, missing: c.rows };
+      }
+      /* محاولة تحقق أخيرة فقط لو الاتصال بطيء واحتمال البيانات وصلت */
       return verifySavedRowsOnServer(sec, c.rows).then(function(vr){
         if (vr.confirmed.length > 0) {
           applyConfirmedRows(vr.confirmed, snapshots, nowClock());
         }
         if (vr.missing.length > 0) {
-          const reason = (err && err.message) ? err.message : 'تعذّر التأكد من إرسال البيانات';
-          markRowsFailed(vr.missing, reason);
-          return { ok: false, error: reason, missing: vr.missing };
+          markRowsFailed(vr.missing, msg);
+          return { ok: false, error: msg, missing: vr.missing };
         }
         return { ok: true, saved: vr.confirmed.length, time: nowClock() };
       });
@@ -1775,13 +1806,12 @@ function saveSection(opts){
         if (!opts.silent) {
           toast('تم تأكيد إرسال ' + arNum(result.saved) + ' ثلاجة ✓', 'ok');
         }
-      } else {
-        /* لا نكتم الخطأ أبداً حتى في الحفظ التلقائي! */
+      } else if (!opts.silent) {
         toast('خطأ: لم تُرسل البيانات! (' + arNum(result.missing ? result.missing.length : 0) + ' ثلاجة)', 'bad');
       }
 
       saveDraftReadings();
-      renderChips();
+      renderChips(false);
       refreshToolbarCounts();
       refreshHeader();
       updateSyncBanners();
@@ -1901,30 +1931,34 @@ function hideProblems(){
   if (!state.savingPromise) $('#saveBtn').textContent = 'إرسال القسم';
 }
 
-/* ---------- التحقق النهائي مباشرة لكل الأقسام ---------- */
+/* ---------- التحقق النهائي الصارم (في القسم الأخير فقط) ---------- */
 function runFinalServerAudit(){
-  const cur = activeSection();
-  const prep = (cur && hasDirtyIn(cur))
-    ? saveSection({ silent: true, force: true, onlyDirty: true })
-    : Promise.resolve({ ok: true });
+  flushDraftReadings();
+  const prevBtnText = $('#nextBtn').textContent;
+  $('#nextBtn').textContent = 'جارٍ التحقق…';
+  $('#nextBtn').disabled = true;
 
-  return prep.then(function(){
-    if (Object.keys(state.failed).length > 0 || state.dirty.size > 0) {
-      return saveAllDirtySections();
+  /* 1) نرسل كل الأقسام المعلقة تلقائياً لو يوجد اتصال */
+  const sendStep = (typeof navigator !== 'undefined' && navigator.onLine === false)
+    ? Promise.resolve({ ok: false, offline: true })
+    : saveAllDirtySections();
+
+  return sendStep.then(function(){
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      throw new Error('لا يوجد اتصال بالإنترنت لإرسال وتأكيد البيانات');
     }
-    return { ok: true };
-  }).then(function(){
-    $('#nextBtn').textContent = 'جارٍ التحقق…';
-    $('#nextBtn').disabled = true;
+    /* 2) نتحقق من الشيت مباشرة */
     return apiGet({ action:'getDay', branch:state.branch, date:state.date });
   }).then(function(d){
     applyServerDayData(d);
-    renderChips();
+    renderChips(false);
     refreshToolbarCounts();
+    $('#nextBtn').textContent = prevBtnText;
+    $('#nextBtn').disabled = false;
     refreshHeader();
     updateSyncBanners();
     document.querySelectorAll('#sectionBody .card').forEach(function(card){
-      paintCardState(cardRkey(card));
+      paintCardState(cardRkey(card), card);
     });
 
     const missingBySection = [];
@@ -1936,13 +1970,18 @@ function runFinalServerAudit(){
       sec.fridges.forEach(function(f){
         totalFridges++;
         const k = fridgeKey(f, sec.name);
-        const confirmed = !!(state.serverSaved[k] && state.serverSaved[k].status) && !state.dirty.has(k) && !state.failed[k];
+        const rf = readingOfFridge(f, sec.name);
+        const valf = parseTemp(rf.temp);
+        const rErr = valf !== null ? validateTempRange(getFridgeCooling(f), valf) : null;
+        const confirmed = !rErr && !!(state.serverSaved[k] && state.serverSaved[k].status) && !state.dirty.has(k) && !state.failed[k];
         if (confirmed) {
           totalConfirmed++;
         } else {
-          const reason = state.failed[k]
-            ? 'لم تُرسل'
-            : (state.dirty.has(k) ? 'معدّلة ولم تُرسل' : 'لم تُرسل / فاضية');
+          const reason = rErr
+            ? rErr
+            : (state.failed[k]
+              ? 'معلقة'
+              : (state.dirty.has(k) ? 'لم تُرسل بعد' : 'فاضية / لم تُرسل'));
           missing.push({ label: fridgeLabel(f), reason: reason });
         }
       });
@@ -1961,7 +2000,7 @@ function runFinalServerAudit(){
 
     const totalMissing = totalFridges - totalConfirmed;
     let html = '<p style="color:var(--bad);font-weight:800;margin:0 0 8px">تحذير: ' + arNum(totalMissing) + ' ثلاجة لم تُرسل من أصل ' + arNum(totalFridges) + '!</p>' +
-               '<p style="margin:0 0 8px">لم يتم وضع علامة ✓ لأن الثلاجات التالية لم تُرسل بعد:</p>';
+               '<p style="margin:0 0 8px">لا يمكن الإنهاء قبل إرسال وتصحيح الثلاجات التالية:</p>';
     missingBySection.slice(0, 10).forEach(function(ms){
       html += '<div class="audit-sec"><b>' + esc(ms.name) + ' (' + arNum(ms.missing.length) + ')</b><ul>' +
         ms.missing.slice(0, 6).map(function(m){ return '<li>' + esc(m.label) + ' — ' + esc(m.reason) + '</li>'; }).join('') +
@@ -1978,7 +2017,7 @@ function runFinalServerAudit(){
           state.active = target.idx;
           state.filter = 'rem';
           state.search = '';
-          renderChips();
+          renderChips(true);
           renderSection();
           window.scrollTo(0, 0);
         }
@@ -1988,7 +2027,7 @@ function runFinalServerAudit(){
       buttons.push({
         label: 'إعادة الإرسال',
         cls: 'primary',
-        onClick: function(){ saveAllDirtySections(); }
+        onClick: function(){ runFinalServerAudit(); }
       });
     } else {
       buttons.push({ label: 'إغلاق', cls: 'ghost' });
@@ -2002,95 +2041,46 @@ function runFinalServerAudit(){
     });
   }).catch(function(err){
     refreshHeader();
+    $('#nextBtn').textContent = prevBtnText;
+    $('#nextBtn').disabled = false;
     openAlert({
-      title: 'فشل التحقق!',
+      title: 'لا يمكن الإنهاء — لم تُرسل البيانات!',
       tone: 'bad',
-      html: '<p style="color:var(--bad);font-weight:700;margin:0">تعذّر التأكد من وصول القراءات للشيت: ' + esc(err.message) + '</p>' +
-            '<p style="margin:8px 0 0">لا تغلق الصفحة قبل التأكد من اتصال الإنترنت وإعادة المحاولة.</p>',
+      html: '<p style="color:var(--bad);font-weight:700;margin:0">تعذّر إرسال أو تأكيد القراءات: ' + esc(err.message) + '</p>' +
+            '<p style="margin:8px 0 0">بياناتك محفوظة كمسودة على جهازك — عند عودة الشبكة اضغط «إعادة المحاولة» لإرسال كل الأقسام معاً.</p>',
       buttons: [
-        { label: 'إعادة التحقق', cls: 'danger', onClick: function(){ runFinalServerAudit(); } },
+        { label: 'إعادة المحاولة', cls: 'danger', onClick: function(){ runFinalServerAudit(); } },
         { label: 'رجوع', cls: 'ghost' }
       ]
     });
   });
 }
 
-/* ---------- التنقل الصارم بين الأقسام ---------- */
+/* ---------- التنقل الحر بين الأقسام (بدون منع أو انتظار الشبكة!) ---------- */
 function switchToSection(i){
+  flushDraftReadings();
   state.active = i;
   state.filter = 'all';
   state.search = '';
   hideProblems();
-  renderChips();
+  renderChips(true);
   renderSection();
   window.scrollTo(0, 0);
 }
 
-function goSection(i, viaNext){
+function goSection(i){
   if (i < 0 || i >= state.sections.length) return;
   const cur = activeSection();
-  if (!cur) { switchToSection(i); return; }
-
-  const afterSave = function(res){
-    if (res && res.ok === false && res.missing && res.missing.length > 0) {
-      openAlert({
-        title: 'خطأ: لم تُرسل بيانات «' + cur.name + '»!',
-        tone: 'bad',
-        html: '<p style="color:var(--bad);font-weight:700;margin:0">' + arNum(res.missing.length) + ' ثلاجة لم تُرسل للشيت:</p><ul>' +
-              res.missing.slice(0, 8).map(function(m){ return '<li>' + esc(m.code) + (m.subtype ? ' (' + esc(m.subtype) + ')' : '') + '</li>'; }).join('') +
-              '</ul><p style="margin:8px 0 0">السبب: ' + esc(res.error || 'انقطع الاتصال') + '</p>',
-        buttons: [
-          { label: 'إعادة الإرسال الآن', cls: 'danger', onClick: function(){ goSection(i, viaNext); } },
-          { label: 'البقاء في القسم', cls: 'ghost' }
-        ]
-      });
-      return;
-    }
-
-    /* لو ضغط «التالي» ومازال بالقسم ثلاجات غير مكتملة أو لم تُرسل */
-    if (viaNext) {
-      const st = sectionStats(cur);
-      if (st.saved < st.total) {
-        const missingList = cur.fridges.filter(function(f){
-          return !isConfirmedOnServer(f, cur.name);
-        });
-        openAlert({
-          title: 'تنبيه: ' + arNum(missingList.length) + ' ثلاجة لم تُرسل في «' + cur.name + '»',
-          tone: 'bad',
-          html: '<p style="color:var(--bad);font-weight:700;margin:0">هذا القسم لن يحصل على علامة ✓ لأن الثلاجات التالية لم تُرسل بعد:</p><ul>' +
-                missingList.slice(0, 8).map(function(f){
-                  const sync = fridgeSyncState(f, cur.name);
-                  const rf = readingOfFridge(f, cur.name);
-                  const valf = parseTemp(rf.temp);
-                  const rErr = valf !== null ? validateTempRange(getFridgeCooling(f), valf) : null;
-                  const note = rErr ? rErr : (sync === 'failed' ? 'معلقة' : (sync === 'dirty' ? 'غير مكتملة أو لم تُرسل' : 'فاضية'));
-                  return '<li>' + esc(fridgeLabel(f)) + ' — ' + esc(note) + '</li>';
-                }).join('') +
-                (missingList.length > 8 ? '<li>و' + arNum(missingList.length - 8) + ' ثلاجة أخرى</li>' : '') +
-                '</ul>',
-          buttons: [
-            { label: 'البقاء لإكمال القسم', cls: 'primary', onClick: function(){
-              state.filter = 'rem';
-              renderSection();
-            }},
-            { label: 'الانتقال بدون علامة ✓', cls: 'ghost', onClick: function(){ switchToSection(i); } }
-          ]
-        });
-        return;
-      }
-    }
-
-    switchToSection(i);
-  };
-
-  if (hasDirtyIn(cur)) {
+  const hadDirty = cur && hasDirtyIn(cur);
+  /* انتقل فوراً بدون أي حجز أو انتظار شبكة — حتى بدون إنترنت! */
+  switchToSection(i);
+  /* لو فيه شبكة وبيانات معلقة في القسم السابق نحاول نبعثها بهدوء في الخلفية */
+  if (hadDirty && (typeof navigator === 'undefined' || navigator.onLine !== false) && !state.savingPromise) {
     const c = collectSection(cur, true);
     if (c.rows.length > 0) {
-      saveSection({ silent: true, force: true, onlyDirty: true }).then(afterSave);
-      return;
+      saveSection({ section: cur, silent: true, force: true, onlyDirty: true });
     }
   }
-  afterSave({ ok: true, saved: 0 });
 }
 
 /* ---------- الأحداث ---------- */
@@ -2198,14 +2188,16 @@ function bind(){
   });
 
   window.addEventListener('beforeunload', function(e){
+    flushDraftReadings();
     if (state.dirty.size > 0 || Object.keys(state.failed).length > 0) {
       e.preventDefault();
       e.returnValue = '';
     }
   });
+  window.addEventListener('pagehide', flushDraftReadings);
   window.addEventListener('online', function(){
     if (state.dirty.size > 0 || Object.keys(state.failed).length > 0) {
-      toast('عاد الاتصال — جارٍ محاولة إرسال البيانات المعلقة…', 'warn');
+      toast('عاد الاتصال — جارٍ إرسال البيانات المعلقة…', 'warn');
       saveAllDirtySections();
     }
   });
